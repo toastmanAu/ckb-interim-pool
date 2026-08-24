@@ -1,0 +1,17 @@
+name = "wyltekpool-api"
+main = "index.js"
+compatibility_date = "2026-08-24"
+
+routes = [
+  { pattern = "api.wyltekpool.com/*", zone_name = "wyltekpool.com" }
+]
+
+[vars]
+ALLOWED_ORIGINS = "https://wyltekpool.com,https://www.wyltekpool.com"
+# Hostname the cloudflared tunnel exposes the origin API on. Not a secret:
+# the tunnel, not obscurity, is what keeps the origin private.
+ORIGIN_BASE = "https://origin-api.wyltekpool.com"
+
+[[kv_namespaces]]
+binding = "RATE_LIMIT"
+id = "8f6b88b4fdf841a0a58b213d609c3c8b"
