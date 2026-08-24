@@ -11,9 +11,22 @@
 const { createDb } = require('../accounting/db.js');
 const { createApiServer } = require('./api-server.js');
 
+const DEFAULT_STATEMENT_TIMEOUT_MS = 5000;
+
+/**
+ * Parse the statement-timeout override. An unset, unparseable, or
+ * non-positive value falls back to the default rather than silently
+ * disabling the timeout — a public-facing API must fail closed here, not
+ * open onto unbounded queries.
+ */
+function parseStatementTimeoutMs(raw) {
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_STATEMENT_TIMEOUT_MS;
+}
+
 (async () => {
   const db = createDb(process.env.POOL_DB_URL || 'postgres://pool:pooltest@127.0.0.1:5433/pooltest',
-    { statementTimeoutMs: parseInt(process.env.POOL_API_STATEMENT_TIMEOUT_MS || '5000', 10) });
+    { statementTimeoutMs: parseStatementTimeoutMs(process.env.POOL_API_STATEMENT_TIMEOUT_MS) });
   const port = parseInt(process.env.POOL_API_PORT || '8080', 10);
   const policy = {
     feeBps: parseInt(process.env.POOL_FEE_BPS || '100', 10),

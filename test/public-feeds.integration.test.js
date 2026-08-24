@@ -67,5 +67,43 @@ test('round_work is bounded, not a full-table scan', { timeout: 60000, skip: !db
 
   assert.strictEqual(pool.round_work, '4000000',
     'round work counts only shares accepted since the last block was found');
-  assert.ok('round_window_hours' in pool, 'pool exposes the round window it used');
+  assert.strictEqual(typeof pool.round_since, 'string', 'pool exposes the round window boundary as a string');
+  const since = new Date(pool.round_since);
+  assert.ok(!Number.isNaN(since.getTime()), 'round_since must be a parseable timestamp');
+  const ageMs = Date.now() - since.getTime();
+  assert.ok(ageMs > 55 * 60 * 1000 && ageMs < 65 * 60 * 1000,
+    `round_since should reflect the block found ~1h ago, got age ${ageMs}ms`);
+});
+
+test('round_work falls back to a bounded 24h window when no block has ever been found', { timeout: 60000, skip: !dbReady }, async t => {
+  const db = createDb(DB_URL);
+  t.after(() => db.close());
+  await db.migrate(MIGRATIONS);
+  await db.query('TRUNCATE share_events, blocks, miners, workers, sessions, ledger_entries, ingested_events, edges, edge_boots, payout_batches, payout_items CASCADE');
+
+  const m = (await db.query(`INSERT INTO miners (payout_address, network) VALUES ($1,'ckb') RETURNING id`,
+    ['ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v'])).rows[0];
+  const w = (await db.query(`INSERT INTO workers (miner_id, worker_name) VALUES ($1,'k7-01') RETURNING id`, [m.id])).rows[0];
+  await db.query(`INSERT INTO edges (id, region, status) VALUES ($1,'test','active')`, [EDGE]);
+
+  // blocks table is deliberately left empty — no block has ever been found.
+  // Work older than 24h must NOT count.
+  await seedShare(db, { minerId: m.id, workerId: w.id, seq: 1, secsAgo: 25 * 3600, work: 9_000_000 });
+  // Work within 24h MUST count.
+  await seedShare(db, { minerId: m.id, workerId: w.id, seq: 2, secsAgo: 3600, work: 4_000_000 });
+
+  const api = createApiServer({ db, policy: POLICY, logger: { log: () => {} } });
+  const server = api.server.listen(0, '127.0.0.1');
+  await new Promise(r => server.once('listening', r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const pool = await fetch(base + '/api/v1/pool').then(r => r.json());
+
+  assert.strictEqual(pool.round_work, '4000000',
+    'with no block ever found, round work falls back to the bounded 24h window, excluding the 25h-old share');
+  const since = new Date(pool.round_since);
+  assert.ok(!Number.isNaN(since.getTime()), 'round_since must be a parseable timestamp');
+  const ageMs = Date.now() - since.getTime();
+  assert.ok(ageMs > 23.5 * 3600 * 1000 && ageMs < 24.5 * 3600 * 1000,
+    `round_since should be ~24h ago (the fallback window) when no block exists, got age ${ageMs}ms`);
 });

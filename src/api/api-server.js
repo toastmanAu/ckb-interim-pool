@@ -39,10 +39,14 @@ function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) 
         db.query(`SELECT count(DISTINCT worker_id)::int c, count(DISTINCT session_id)::int s FROM share_events WHERE accepted_at > now() - interval '1 hour'`),
         db.query(`SELECT count(DISTINCT miner_id)::int c FROM share_events WHERE accepted_at > now() - interval '1 hour'`),
         db.query(
-          `SELECT COALESCE(sum(work_units),0)::text w FROM share_events
-           WHERE accepted_at > GREATEST(
-             COALESCE((SELECT max(found_at) FROM blocks), now() - interval '24 hours'),
-             now() - interval '24 hours')`,
+          `WITH w AS (
+             SELECT GREATEST(
+                      COALESCE((SELECT max(found_at) FROM blocks), now() - interval '24 hours'),
+                      now() - interval '24 hours') AS since
+           )
+           SELECT COALESCE(sum(s.work_units),0)::text AS w, w.since
+           FROM w LEFT JOIN share_events s ON s.accepted_at > w.since
+           GROUP BY w.since`,
         ),
       ]);
       const lastBlock = (await db.query(
@@ -53,7 +57,7 @@ function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) 
         active_workers: workers.rows[0].c, active_sessions: workers.rows[0].s,
         active_miners: miners.rows[0].c,
         round_work: round.rows[0].w,
-        round_window_hours: 24,
+        round_since: round.rows[0].since,
         fee_bps: feeBps,
         pplns_window: pplnsWindow,
         minimum_payout_shannons: minPayout,
