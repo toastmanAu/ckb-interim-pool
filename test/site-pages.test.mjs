@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 const SITE = join(dirname(fileURLToPath(import.meta.url)), '..', 'site');
 
 // Later tasks append their page here as they are created.
-const PAGES = ['index.html', 'start.html', 'stats.html', 'miner.html'];
+const PAGES = ['index.html', 'start.html', 'stats.html', 'miner.html', 'faq.html', 'terms.html'];
 
 const read = p => readFileSync(join(SITE, p), 'utf8');
 
@@ -60,5 +60,35 @@ test('every page loads the shared config', () => {
       `${p} must use the shared modules rather than inlining a base URL`);
     assert.ok(!/https?:\/\/api\.wyltekpool\.com/.test(html),
       `${p} must take the API base from config.js, not hardcode it`);
+  }
+});
+
+test('terms names a custodian and does not ship an unfilled placeholder', () => {
+  const html = read('terms.html');
+  assert.ok(!/OPERATOR_NAME|TODO|TBD|\[insert/i.test(html),
+    'terms.html still contains an unfilled placeholder');
+  // The scaffold marks the two operator-supplied values as HTML comments. Those
+  // render as nothing at all, so a page shipped with them unfilled looks like a
+  // finished legal document naming no custodian — worse than shipping none.
+  assert.ok(!/<!--\s*(custodian|jurisdiction)/i.test(html),
+    'terms.html still has the unfilled custodian/jurisdiction comment markers');
+  assert.match(html, /custodian/i, 'terms must identify who holds miner funds');
+});
+
+test('support URL is configured before the site can go public', () => {
+  // There is no support channel yet, and LAUNCH_STATE stays 'beta' — the site
+  // never invites public miners, so an empty SUPPORT_URL is fine for now. The
+  // guard is inverted from a naive "must be non-empty" check: it only fires
+  // once someone flips LAUNCH_STATE to 'public' without having configured a
+  // real support channel, which is exactly the moment it must be impossible
+  // to ship silently.
+  const cfg = readFileSync(join(SITE, 'assets', 'config.js'), 'utf8');
+  const supportMatch = cfg.match(/SUPPORT_URL\s*=\s*'([^']*)'/);
+  const launchMatch = cfg.match(/LAUNCH_STATE\s*=\s*'([^']*)'/);
+  assert.ok(supportMatch, 'SUPPORT_URL must be declared in config.js');
+  assert.ok(launchMatch, 'LAUNCH_STATE must be declared in config.js');
+  if (launchMatch[1] === 'public') {
+    assert.notStrictEqual(supportMatch[1], '',
+      'LAUNCH_STATE is "public" but SUPPORT_URL is empty — a support channel must be configured before the site can go public');
   }
 });

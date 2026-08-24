@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FAQ — Wyltek Pool</title>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header>
+  <div class="brand">wyltek<span>pool</span></div>
+  <nav>
+    <a href="index.html">Home</a>
+    <a href="start.html">Get Started</a>
+    <a href="stats.html">Stats</a>
+    <a href="miner.html">Your Stats</a>
+    <a href="faq.html" aria-current="page">FAQ</a>
+  </nav>
+</header>
+
+<main>
+  <h1>FAQ</h1>
+  <p id="policy" class="lede">Loading policy…</p>
+
+  <h3>How does the pool decide what I earn?</h3>
+  <p>Difficulty-weighted PPLNS — Pay Per Last N Shares. When the pool finds a block,
+     the reward is split across the most recent shares, weighted by how much work each
+     share actually represented. You are paid for the work you contributed to the round
+     that found the block, not for time connected.</p>
+
+  <h3>Why does PPLNS mean I should not hop between pools?</h3>
+  <p>Your shares only pay out when a block is found. If you leave right before the pool
+     finds one, your recent shares are still in the window and are still paid. If you
+     arrive right after a block, you start contributing to the next round. Hopping in
+     and out mostly means you are absent for the payouts your own work earned.</p>
+
+  <h3>Why is my balance "immature"?</h3>
+  <p>A freshly found block cannot be spent immediately. CKB requires the coinbase reward
+     to mature before it can be moved, and the block itself must first be confirmed as
+     part of the canonical chain. Until then your share of it is shown as immature.
+     If the block is orphaned, the reward does not exist and the immature balance is
+     reversed — this is why the pool cannot pay out immediately.</p>
+
+  <h3>When do I get paid?</h3>
+  <p>Once a block matures, your share moves from immature to confirmed. When your
+     confirmed balance reaches the minimum payout threshold, it is included in the next
+     payout batch and sent on chain. The exact threshold is shown at the top of this page
+     and on the <a href="start.html">Get Started</a> page.</p>
+
+  <h3>My hashrate on the site looks lower than my miner reports.</h3>
+  <p>The pool can only measure the shares you submit, so the figure is a statistical
+     estimate over a window and will fluctuate. Compare the 24-hour figure rather than
+     the 10-minute one. A persistent gap of more than a few percent usually means stale
+     shares from latency — try a closer region.</p>
+
+  <h3>What is a worker name?</h3>
+  <p>Anything after the dot in your username, for example
+     <code class="mono">ckb1…abcd.k7-01</code>. It exists purely so you can tell your rigs
+     apart on your stats page. It has no effect on payment.</p>
+
+  <h3>I started mining and nothing shows up.</h3>
+  <p>Check that your username is your full CKB address, that you are connected to the
+     right port, and give it two minutes for the first share to land. If it still shows
+     nothing, ask on the support channel below.</p>
+
+  <h3>Is this pool trustless?</h3>
+  <p>No. It is operator-custodied: the pool holds your rewards between maturity and
+     payout. You are trusting the operator not to lose or misappropriate them. Read the
+     <a href="terms.html">terms and risk disclosure</a>. A trust-minimised successor is
+     the longer-term plan, but it is not what is running today.</p>
+
+  <h3>Where do I get help?</h3>
+  <p id="support">Loading…</p>
+</main>
+
+<footer>wyltekpool.com · <a href="terms.html">Terms</a></footer>
+
+<script type="module">
+import { fill, policyLine } from './assets/api.js';
+import { esc } from './assets/format.js';
+import { SUPPORT_URL } from './assets/config.js';
+
+fill('#policy', async () => esc(await policyLine()));
+
+document.querySelector('#support').innerHTML = SUPPORT_URL
+  ? `Ask on <a href="${esc(SUPPORT_URL)}">the support channel</a>.`
+  : 'A support channel will be published before the pool opens publicly.';
+</script>
+</body>
+</html>
