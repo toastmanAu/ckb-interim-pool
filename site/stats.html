@@ -63,8 +63,12 @@ import { hashrate, ckb, ts, stateBadge, esc } from './assets/format.js';
 
 // Every interpolated value goes through esc(), including numeric-looking
 // ones and the output of hashrate()/ckb() — see site/index.html for the
-// rationale. stateBadge() is the one exception: it self-escapes.
-const card = (l, v) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div></div>`;
+// rationale. stateBadge() is the one exception: it self-escapes. card()
+// escapes its value internally (never its label, which is always our own
+// literal string) so a future call site can't reopen an XSS path by
+// forgetting to wrap the value itself — never pass stateBadge() output
+// through card(), since that is already HTML and would be escaped visible.
+const card = (l, v) => `<div class="card"><div class="label">${l}</div><div class="value">${esc(v)}</div></div>`;
 
 fill('#pool-cards', async () => {
   const p = await get('/api/v1/pool');
@@ -75,7 +79,7 @@ fill('#pool-cards', async () => {
     ['Active miners', p.active_miners],
     ['Active workers', p.active_workers],
     ['Round work', Number(p.round_work || 0).toExponential(2)],
-  ].map(([l, v]) => card(l, esc(v))).join('');
+  ].map(([l, v]) => card(l, v)).join('');
 });
 
 fill('#network-cards', async () => {
@@ -85,7 +89,7 @@ fill('#network-cards', async () => {
     ['Tip height', '#' + Number(n.tip_height).toLocaleString()],
     ['Epoch', n.epoch],
     ['Compact target', n.compact_target],
-  ].map(([l, v]) => card(l, esc(v))).join('');
+  ].map(([l, v]) => card(l, v)).join('');
 });
 
 fill('#edges', async () => {

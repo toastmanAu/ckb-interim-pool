@@ -41,71 +41,113 @@ import { hashrate, ckb, ts, stateBadge, esc } from './assets/format.js';
 // rationale. This matters most here: w.worker_name is chosen by the miner
 // (taken verbatim from the stratum username) and is the one genuinely
 // attacker-controlled string on the whole site. stateBadge() is the one
-// exception: it self-escapes.
-const card = (l, v) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div></div>`;
+// exception: it self-escapes. card() escapes its value internally (never
+// its label, which is always our own literal string) so a future call site
+// can't reopen an XSS path by forgetting to wrap the value itself — never
+// pass stateBadge() output through card(), since that is already HTML and
+// would be escaped visible.
+const card = (l, v) => `<div class="card"><div class="label">${l}</div><div class="value">${esc(v)}</div></div>`;
 const input = document.querySelector('#address');
+const submitBtn = document.querySelector('#lookup button[type="submit"]');
 
+let inFlight = false;
+let currentAddr = null;
+
+// The primary /miners/:address call and the three sub-resource calls
+// (workers/payouts/blocks) are deliberately independent fill()s, not one
+// bundled fetch: if the primary call succeeds but a sub-resource fails (a
+// network blip, a 429), the address header and the eight balance/hashrate
+// cards must still render — only the one failed table degrades, the way
+// stats.html's six independent panels do. Bundling them meant one flaky
+// sub-request could discard data that had already arrived successfully.
 async function load(addr) {
-  await fill('#result', async () => {
-    const m = await get(`/api/v1/miners/${encodeURIComponent(addr)}`);
-    if (m.error) return `<p class="unavailable">No miner found for that address. If you have just
-      started mining, wait a minute for your first share to arrive.</p>`;
-    const b = m.balances, s = m.stats;
-    const cards = [
-      ['Hashrate 10m', hashrate(Number(s.work_10m) / 600)],
-      ['Hashrate 1h', hashrate(Number(s.work_1h) / 3600)],
-      ['Hashrate 24h', hashrate(Number(s.work_24h) / 86400)],
-      ['Shares', s.shares],
-      ['Immature', ckb(b.immature) + ' CKB'],
-      ['Confirmed', ckb(b.confirmed) + ' CKB'],
-      ['Pending payout', ckb(b.pending_payout) + ' CKB'],
-      ['Paid to date', ckb(b.paid) + ' CKB'],
-    ].map(([l, v]) => card(l, esc(v))).join('');
+  if (inFlight) return;
+  inFlight = true;
+  submitBtn.disabled = true;
+  try {
+    await fill('#result', async () => {
+      const m = await get(`/api/v1/miners/${encodeURIComponent(addr)}`);
+      if (m.error) return `<p class="unavailable">No miner found for that address. If you have just
+        started mining, wait a minute for your first share to arrive.</p>`;
+      const b = m.balances, s = m.stats;
+      const cards = [
+        ['Hashrate 10m', hashrate(Number(s.work_10m) / 600)],
+        ['Hashrate 1h', hashrate(Number(s.work_1h) / 3600)],
+        ['Hashrate 24h', hashrate(Number(s.work_24h) / 86400)],
+        ['Shares', s.shares],
+        ['Immature', ckb(b.immature) + ' CKB'],
+        ['Confirmed', ckb(b.confirmed) + ' CKB'],
+        ['Pending payout', ckb(b.pending_payout) + ' CKB'],
+        ['Paid to date', ckb(b.paid) + ' CKB'],
+      ].map(([l, v]) => card(l, v)).join('');
 
-    const [workers, payouts, blocks] = await Promise.all([
-      get(`/api/v1/miners/${encodeURIComponent(addr)}/workers`),
-      get(`/api/v1/miners/${encodeURIComponent(addr)}/payouts`),
-      get(`/api/v1/miners/${encodeURIComponent(addr)}/blocks`),
-    ]);
+      return `
+        <p class="mono faint" style="word-break:break-all;">${esc(m.address)}</p>
+        <div class="cards">${cards}</div>
+        <h2>Workers</h2>
+        <div class="overflow"><table><thead><tr><th>Worker</th><th>1h</th><th>24h</th><th>Last share</th></tr></thead>
+          <tbody id="workers-body"><tr><td colspan="4" class="unavailable">Loading…</td></tr></tbody></table></div>
+        <h2>Payouts</h2>
+        <div class="overflow"><table><thead><tr><th>Amount</th><th>State</th><th>Transaction</th><th>When</th></tr></thead>
+          <tbody id="payouts-body"><tr><td colspan="4" class="unavailable">Loading…</td></tr></tbody></table></div>
+        <h2>Blocks found</h2>
+        <div class="overflow"><table><thead><tr><th>Height</th><th>State</th><th>Reward</th><th>Found</th></tr></thead>
+          <tbody id="blocks-body"><tr><td colspan="4" class="unavailable">Loading…</td></tr></tbody></table></div>`;
+    });
 
-    const workerRows = workers.length
-      ? workers.map(w => `<tr><td>${esc(w.worker_name)}</td>`
-          + `<td>${esc(hashrate(Number(w.work_1h) / 3600))}</td>`
-          + `<td>${esc(hashrate(Number(w.work_24h) / 86400))}</td>`
-          + `<td>${esc(ts(w.last_share_at))}</td></tr>`).join('')
-      : '<tr><td colspan="4" class="unavailable">No workers seen.</td></tr>';
-
-    const payoutRows = payouts.length
-      ? payouts.map(p => `<tr><td>${esc(ckb(p.amount_shannons))} CKB</td><td>${stateBadge(p.item_state)}</td>`
-          + `<td class="mono">${p.tx_hash ? esc(p.tx_hash.slice(0, 14)) + '…' : '—'}</td>`
-          + `<td>${esc(ts(p.confirmed_at || p.broadcast_at))}</td></tr>`).join('')
-      : '<tr><td colspan="4" class="unavailable">No payouts yet.</td></tr>';
-
-    const blockRows = blocks.length
-      ? blocks.map(b => `<tr><td>${esc(b.height ?? '—')}</td><td>${stateBadge(b.state)}</td>`
-          + `<td>${b.reward_shannons ? esc(ckb(b.reward_shannons)) + ' CKB' : '—'}</td>`
-          + `<td>${esc(ts(b.found_at))}</td></tr>`).join('')
-      : '<tr><td colspan="4" class="unavailable">No blocks found by this miner yet.</td></tr>';
-
-    return `
-      <p class="mono faint" style="word-break:break-all;">${esc(m.address)}</p>
-      <div class="cards">${cards}</div>
-      <h2>Workers</h2>
-      <div class="overflow"><table><thead><tr><th>Worker</th><th>1h</th><th>24h</th><th>Last share</th></tr></thead>
-        <tbody>${workerRows}</tbody></table></div>
-      <h2>Payouts</h2>
-      <div class="overflow"><table><thead><tr><th>Amount</th><th>State</th><th>Transaction</th><th>When</th></tr></thead>
-        <tbody>${payoutRows}</tbody></table></div>
-      <h2>Blocks found</h2>
-      <div class="overflow"><table><thead><tr><th>Height</th><th>State</th><th>Reward</th><th>Found</th></tr></thead>
-        <tbody>${blockRows}</tbody></table></div>`;
-  });
+    // #workers-body only exists when the primary call rendered a found
+    // miner (not the "no miner found" message, and not a network-level
+    // failure — api.js's fill() replaces #result's *entire* innerHTML with
+    // a bare <div class="unavailable"> on those, which never contains our
+    // table markup). Only fire the sub-resource loads in that case, and
+    // only treat the address as "displayed" (blocking a same-address
+    // resubmit) once we know it actually rendered — a genuine fetch
+    // failure should still allow an immediate retry.
+    if (document.querySelector('#workers-body')) {
+      currentAddr = addr;
+      await Promise.all([
+        fill('#workers-body', async () => {
+          const workers = await get(`/api/v1/miners/${encodeURIComponent(addr)}/workers`);
+          return workers.length
+            ? workers.map(w => `<tr><td>${esc(w.worker_name)}</td>`
+                + `<td>${esc(hashrate(Number(w.work_1h) / 3600))}</td>`
+                + `<td>${esc(hashrate(Number(w.work_24h) / 86400))}</td>`
+                + `<td>${esc(ts(w.last_share_at))}</td></tr>`).join('')
+            : '<tr><td colspan="4" class="unavailable">No workers seen.</td></tr>';
+        }),
+        fill('#payouts-body', async () => {
+          const payouts = await get(`/api/v1/miners/${encodeURIComponent(addr)}/payouts`);
+          return payouts.length
+            ? payouts.map(p => `<tr><td>${esc(ckb(p.amount_shannons))} CKB</td><td>${stateBadge(p.item_state)}</td>`
+                + `<td class="mono">${p.tx_hash ? esc(p.tx_hash.slice(0, 14)) + '…' : '—'}</td>`
+                + `<td>${esc(ts(p.confirmed_at || p.broadcast_at))}</td></tr>`).join('')
+            : '<tr><td colspan="4" class="unavailable">No payouts yet.</td></tr>';
+        }),
+        fill('#blocks-body', async () => {
+          const blocks = await get(`/api/v1/miners/${encodeURIComponent(addr)}/blocks`);
+          return blocks.length
+            ? blocks.map(b => `<tr><td>${esc(b.height ?? '—')}</td><td>${stateBadge(b.state)}</td>`
+                + `<td>${b.reward_shannons ? esc(ckb(b.reward_shannons)) + ' CKB' : '—'}</td>`
+                + `<td>${esc(ts(b.found_at))}</td></tr>`).join('')
+            : '<tr><td colspan="4" class="unavailable">No blocks found by this miner yet.</td></tr>';
+        }),
+      ]);
+    } else if (document.querySelector('#result p.unavailable')) {
+      // The "no miner found" message is a legitimate result (not a
+      // failure) — treat that address as displayed too, so resubmitting it
+      // unchanged doesn't re-fire the same lookup.
+      currentAddr = addr;
+    }
+  } finally {
+    inFlight = false;
+    submitBtn.disabled = false;
+  }
 }
 
 document.querySelector('#lookup').addEventListener('submit', e => {
   e.preventDefault();
   const addr = input.value.trim();
-  if (!addr) return;
+  if (!addr || addr === currentAddr) return;
   history.replaceState(null, '', `?address=${encodeURIComponent(addr)}`);
   load(addr);
 });

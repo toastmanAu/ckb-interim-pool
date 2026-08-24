@@ -56,16 +56,22 @@ import { hashrate, ckb, ts, stateBadge, esc } from './assets/format.js';
 // slips through tomorrow. (stateBadge() is the one exception: it returns a
 // pre-escaped HTML fragment from format.js, so wrapping it in esc() again
 // would escape its own <span> markup.)
+//
+// card() escapes its value internally (never its label, which is always our
+// own literal string) so a future call site can't reopen an XSS path by
+// forgetting to wrap the value itself — never pass stateBadge() output
+// through card(), since that is already HTML and would be escaped visible.
+const card = (l, v) => `<div class="card"><div class="label">${l}</div><div class="value">${esc(v)}</div></div>`;
 
 fill('#pool-cards', async () => {
   const p = await get('/api/v1/pool');
   return [
-    ['Hashrate 1h', esc(hashrate(p.hashrate_1h))],
-    ['Hashrate 24h', esc(hashrate(p.hashrate_24h))],
-    ['Active miners', esc(p.active_miners)],
-    ['Active workers', esc(p.active_workers)],
-    ['Last block', p.last_block ? '#' + esc(p.last_block.height ?? '—') : '—'],
-  ].map(([l, v]) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div></div>`).join('');
+    ['Hashrate 1h', hashrate(p.hashrate_1h)],
+    ['Hashrate 24h', hashrate(p.hashrate_24h)],
+    ['Active miners', p.active_miners],
+    ['Active workers', p.active_workers],
+    ['Last block', p.last_block ? '#' + (p.last_block.height ?? '—') : '—'],
+  ].map(([l, v]) => card(l, v)).join('');
 });
 
 fill('#policy', async () => esc(await policyLine()));

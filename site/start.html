@@ -82,6 +82,11 @@ import { esc } from './assets/format.js';
 
 const beta = LAUNCH_STATE !== 'public';
 
+// esc(SUPPORT_URL) here escapes HTML metacharacters, not URL schemes — it
+// would not block a "javascript:" value. That's fine only because
+// SUPPORT_URL is a build-time constant in config.js, never user- or
+// API-supplied. If this href pattern is ever copied for a value that comes
+// from a miner or the API, it needs scheme validation on top of esc().
 document.querySelector('#beta-notice').innerHTML = beta
   ? `<div class="notice"><strong>Private beta.</strong> The pool is running but not yet
      open to the public. Endpoints below are reachable by invited testers only
