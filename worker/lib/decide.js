@@ -5,20 +5,27 @@
  * directly. Kept free of Cloudflare runtime imports so `node --test` can cover
  * it without a bundler or Miniflare; index.js is thin glue over this.
  *
- * CONTRACT WITH TASK 8 (worker/index.js): `cacheKeyFor` and `canonicalQueryFor`
- * are two views of the SAME canonicalisation — cacheKeyFor's query string is
- * built by calling canonicalQueryFor internally, never independently. Task 8
- * MUST forward `canonicalQueryFor(request.url)` to the origin — never the raw
- * request query. If Task 8 forwards the raw query while caching under
- * cacheKeyFor's canonical key, the key and the response stored under it can
- * describe two different requests: an unbounded param value the origin
- * treats identically to another gets cached once but requested many ways
- * (cache-bust), or a param the key silently drops but the raw request still
- * sends can make the origin compute something OTHER than what the key
- * promises (cache-poisoning — a single crafted request can blank or corrupt
- * a public feed for every visitor until the TTL expires). Both classes were
- * found and fixed in the 2026-08-24 security review; the fix only holds if
- * forwarding stays canonical.
+ * CONTRACT WITH TASK 8 (worker/index.js): call `decideRequest(request.url,
+ * originBase)` and use ONLY its `originUrl` to fetch the origin — never
+ * construct a fetch URL from `request.url`'s own query. `decideRequest`'s
+ * `originUrl` and `key` are both derived from the exact same canonicalised
+ * query (`canonicalQueryFor`), so they can never disagree about what the
+ * response under `key` actually is. If Task 8 instead forwards the raw
+ * request query while caching under the canonical `key` — the "obvious"
+ * `fetch(new URL(request.url, ORIGIN))` — the key and the response stored
+ * under it can describe two different requests: an unbounded param value
+ * the origin treats identically to another gets cached once but requested
+ * many ways (cache-bust), or a param the key silently drops but the raw
+ * request still sends can make the origin compute something OTHER than
+ * what the key promises (cache-poisoning — a single crafted request can
+ * blank or corrupt a public feed for every visitor until the TTL expires,
+ * or raise a 500 the origin logs per request). Both classes were found and
+ * fixed in the 2026-08-24 security review. `isAllowedPath`, `ttlFor`,
+ * `bucketFor`, `cacheKeyFor` and `canonicalQueryFor` remain individually
+ * exported for testing and for any caller with a genuine need for one piece
+ * in isolation, but `decideRequest` is the ONE integration point that makes
+ * the safe path the only convenient one — it is not possible to get an
+ * `originUrl` out of it without also getting the `key` that agrees with it.
  */
 
 /** Exact public paths. Anything not listed here never reaches the origin. */
@@ -171,16 +178,32 @@ function canonicalizeValue(spec, raw) {
       if (!Number.isFinite(n)) return null;
       return String(Math.min(Math.max(n, HOURS_MIN), HOURS_MAX));
     }
-    case 'cursor':
-      // Our own next_cursor is a timestamp string; reject anything that
-      // doesn't parse as a date or is implausibly long. Postgres itself
-      // accepts non-ISO literals ('epoch', 'yesterday', 'now', 'infinity')
-      // that Date.parse rejects — those are dropped here, and because
-      // canonicalQueryFor drops them from the FORWARDED query too, the
-      // origin is asked for (and returns, and caches) the genuine bare-
-      // request result, not a mismatched empty/alternate page (see NEW-C2).
-      if (raw.length > CURSOR_MAX_LEN || !Number.isFinite(Date.parse(raw))) return null;
-      return raw;
+    case 'cursor': {
+      // Length-check the RAW value first — reject an implausibly long
+      // string regardless of what Date.parse makes of it.
+      if (raw.length > CURSOR_MAX_LEN) return null;
+      const ms = Date.parse(raw);
+      // Postgres itself accepts non-ISO literals ('epoch', 'yesterday',
+      // 'now', 'infinity') that Date.parse rejects — those are dropped
+      // here, and because canonicalQueryFor drops them from the FORWARDED
+      // query too, the origin is asked for (and returns, and caches) the
+      // genuine bare-request result, not a mismatched empty/alternate page
+      // (see NEW-C2).
+      if (!Number.isFinite(ms)) return null;
+      // Canonicalise to ONE ISO 8601 instant. Date.parse tolerates many
+      // spellings of the same moment (a UTC offset vs. 'Z', human-readable
+      // formats, loose separators like "2026=08=24"), which would otherwise
+      // mint a distinct cache key — and a distinct forwarded literal — per
+      // spelling for one identical result set. ISO 8601 with a 'Z' suffix
+      // is also the one format Postgres's timestamptz parser always
+      // accepts: some Date.parse-tolerant raw spellings are NOT valid
+      // Postgres timestamptz literals (`'2026=1'::timestamptz` raises
+      // "invalid input syntax") and previously reached the database raw —
+      // a 500 plus a logged error per crafted request. Canonicalising
+      // closes both: one key per instant, and a literal Postgres always
+      // accepts.
+      return new Date(ms).toISOString();
+    }
     default:
       return null;
   }
@@ -230,6 +253,43 @@ function cacheKeyFor(urlString) {
   const u = new URL(urlString);
   const qs = canonicalQueryFor(urlString);
   return `https://${u.hostname.toLowerCase()}${u.pathname}${qs ? '?' + qs : ''}`;
+}
+
+/**
+ * The single documented entry point for Task 8 (see the module header for
+ * why). Bundles every judgement for one request:
+ *
+ * @param {string} urlString - the incoming request URL (its query is read
+ *   but never forwarded verbatim — only its canonicalised form is).
+ * @param {string} originBase - the origin's base URL, e.g.
+ *   `https://internal-origin.example` (a trailing slash is tolerated).
+ * @returns {{
+ *   allowed: boolean,
+ *   key: (string|undefined),
+ *   originUrl: (string|undefined),
+ *   ttl: number,
+ *   bucket: ('feed'|'miner'),
+ * }} `key` and `originUrl` are both `undefined` when `!allowed` — a denied
+ *   path never hands back a usable fetch target or cache slot, so using
+ *   either without checking `allowed` first fails loudly (fetching
+ *   `undefined`, or writing to a cache under an `undefined` key) instead of
+ *   silently doing the wrong thing. `originUrl`, when present, is built
+ *   from `originBase` + the request's pathname + `canonicalQueryFor`'s
+ *   output — never the request's own raw query string.
+ */
+function decideRequest(urlString, originBase) {
+  const u = new URL(urlString);
+  const allowed = isAllowedPath(u.pathname);
+  const ttl = ttlFor(u.pathname);
+  const bucket = bucketFor(u.pathname);
+  if (!allowed) {
+    return { allowed: false, key: undefined, originUrl: undefined, ttl, bucket };
+  }
+  const key = cacheKeyFor(urlString);
+  const qs = canonicalQueryFor(urlString);
+  const base = originBase.endsWith('/') ? originBase.slice(0, -1) : originBase;
+  const originUrl = `${base}${u.pathname}${qs ? '?' + qs : ''}`;
+  return { allowed: true, key, originUrl, ttl, bucket };
 }
 
 /**
@@ -285,6 +345,10 @@ function corsHeadersFor(origin, allowedOrigins = ALLOWED_ORIGINS) {
 }
 
 export {
-  isAllowedPath, ttlFor, cacheKeyFor, canonicalQueryFor, bucketFor, rateVerdict,
-  corsHeadersFor, ALLOWED_ORIGINS, LIMITS, KNOWN_PARAMS,
+  isAllowedPath, ttlFor, cacheKeyFor, canonicalQueryFor, decideRequest, bucketFor,
+  rateVerdict, corsHeadersFor, ALLOWED_ORIGINS, LIMITS, KNOWN_PARAMS,
+  // EXACT_PATHS/MINER_SUBPATHS are exported solely so a test can assert
+  // they stay in sync with KNOWN_PARAMS (see the consistency test) — they
+  // are not part of the documented integration surface (use decideRequest).
+  EXACT_PATHS, MINER_SUBPATHS,
 };

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import {
-  isAllowedPath, ttlFor, cacheKeyFor, canonicalQueryFor, bucketFor, rateVerdict,
-  corsHeadersFor, LIMITS, KNOWN_PARAMS, ALLOWED_ORIGINS,
+  isAllowedPath, ttlFor, cacheKeyFor, canonicalQueryFor, decideRequest, bucketFor,
+  rateVerdict, corsHeadersFor, LIMITS, KNOWN_PARAMS, ALLOWED_ORIGINS,
+  EXACT_PATHS, MINER_SUBPATHS,
 } from '../worker/lib/decide.js';
 
 const ADDR = 'ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v';
@@ -127,18 +128,27 @@ test('C1: cacheKeyFor canonicalises limit values so the origin\'s clamp/parse be
 // mutation-testing showed reverting cacheKeyFor's URLSearchParams assembly
 // back to hand-interpolation left it passing, because C1's cursor-validity
 // check alone (Date.parse rejects "&limit=1") already made the two URLs
-// differ. Replaced with a test that isolates the URLSearchParams-vs-string-
-// interpolation property directly: a value that SURVIVES canonicalisation
-// (a valid cursor) and contains a delimiter character must appear
-// percent-encoded in the key, never raw. See the mutation round-trip in the
-// task report for proof this version is load-bearing.
-test('C2 (replacement): a surviving cursor value containing "=" is percent-encoded in the cache key, never raw', () => {
-  // Date.parse tolerates "=" as a loose separator (V8), so this is a valid,
-  // in-spec cursor per canonicalizeValue's own Date.parse check — it is not
-  // an edge case being special-cased for the test.
-  const key = cacheKeyFor('https://api.wyltekpool.com/api/v1/blocks?cursor=2026%3D1');
-  assert.ok(key.includes('cursor=2026%3D1'), `expected the delimiter percent-encoded, got: ${key}`);
-  assert.ok(!key.includes('cursor=2026=1'), `a raw, unencoded delimiter must never appear in the key, got: ${key}`);
+// differ. Replaced (round 2) with a test isolating the URLSearchParams-vs-
+// string-interpolation property directly via a value that survives
+// canonicalisation and contains a character requiring percent-encoding.
+//
+// Round-2-review correction (Item 4): the replacement originally used
+// cursor=2026%3D1 ("2026=1" decoded) with a comment calling it "a valid,
+// in-spec cursor" — that was wrong. "2026=1" is Date.parse-tolerant but is
+// NOT a value Postgres accepts as ::timestamptz; it's exactly the class
+// Item 3 closes. After Item 3, cursor is canonicalised to a plain ISO 8601
+// instant, which never contains "=" (so "2026=1" no longer survives
+// canonicalisation at all — it becomes a different, real ISO instant) but
+// ALWAYS contains ":", which still requires percent-encoding and is what
+// hand-interpolation would emit raw. This remains a real regression guard:
+// if a future KNOWN_PARAMS kind's canonical value could ever carry "=" or
+// "&" (the original C2 vector), only this URLSearchParams-based assembly —
+// not the presence of any particular character — is what stops it forging
+// extra key/value pairs into the cache key.
+test('C2 (replacement): cacheKeyFor percent-encodes a cursor\'s canonical ISO value via URLSearchParams, never raw string interpolation', () => {
+  const key = cacheKeyFor('https://api.wyltekpool.com/api/v1/blocks?cursor=2026-08-24T00:00:00.000Z');
+  assert.ok(key.includes('cursor=2026-08-24T00%3A00%3A00.000Z'), `expected the colon percent-encoded, got: ${key}`);
+  assert.ok(!key.includes('cursor=2026-08-24T00:00:00.000Z'), `a raw, unencoded colon must never appear in the key, got: ${key}`);
 });
 
 test('NEW-C1: duplicate limit values resolve via the LAST occurrence, matching the origin\'s Object.fromEntries semantics', () => {
@@ -184,6 +194,33 @@ test('NEW-C2: an uncanonicalisable known param is dropped from the FORWARDED QUE
     assert.strictEqual(cacheKeyFor(url), bareKey,
       'the cache key is derived from the same canonical query that gets forwarded, so they can never diverge');
   }
+});
+
+test('ITEM3: cursor canonicalises to a single ISO instant, collapsing every equivalent spelling onto one key', () => {
+  const base = 'https://api.wyltekpool.com/api/v1/blocks';
+  const iso = cacheKeyFor(`${base}?cursor=2026-08-24T00:00:00.000Z`);
+  // '+' must be percent-encoded (%2B) in the fixture itself — a raw '+' in
+  // a query string is decoded as a space by URLSearchParams (x-www-form-
+  // urlencoded semantics), which is a test-fixture concern, not something
+  // decide.js needs to handle (it only ever sees the already-decoded value).
+  const withOffset = cacheKeyFor(`${base}?cursor=2026-08-24T00:00:00.000%2B00:00`);
+  const human = cacheKeyFor(`${base}?cursor=Aug 24 2026 UTC`);
+  assert.strictEqual(iso, withOffset,
+    'a +00:00-offset spelling of the same instant must key identically to its Z spelling');
+  assert.strictEqual(iso, human,
+    'a human-readable spelling of the same instant must key identically too, not mint a third cache entry');
+});
+
+test('ITEM3: a Date.parse-tolerant but Postgres-hostile cursor spelling never reaches the key or forwarded query raw', () => {
+  const base = 'https://api.wyltekpool.com/api/v1/blocks';
+  // Date.parse tolerates "=" as a loose separator, but '2026=1'::timestamptz
+  // is not valid Postgres syntax — forwarding it raw previously reached the
+  // database as-is and raised "invalid input syntax" (a 500). After Item 3
+  // it is canonicalised to a real ISO instant instead of forwarded verbatim.
+  const q = canonicalQueryFor(`${base}?cursor=2026=1`);
+  assert.ok(!q.includes('2026=1'),
+    `the raw, Postgres-hostile spelling must never survive into the forwarded query, got: ${q}`);
+  assert.match(q, /^cursor=\d{4}-\d{2}-\d{2}T/, `expected a canonical ISO instant, got: ${q}`);
 });
 
 test('C3: isAllowedPath rejects malformed miner paths with doubled or trailing slashes', () => {
@@ -238,4 +275,89 @@ test('KNOWN_PARAMS is exactly the per-route set of cache-varying params the orig
 
 test('ALLOWED_ORIGINS is exactly the production site origins', () => {
   assert.deepStrictEqual(ALLOWED_ORIGINS, ['https://wyltekpool.com', 'https://www.wyltekpool.com']);
+});
+
+// --- Fix-round-3 (security review, 2026-08-24, final round) ---
+
+test('ITEM4 consistency: every EXACT_PATHS and MINER_SUBPATHS member has an entry in the per-route param table', () => {
+  // A route allowed by isAllowedPath but missing from KNOWN_PARAMS would
+  // have ALL its query params silently stripped from both the cache key
+  // and the forwarded request — fail-safe for caching, but fail-SILENT for
+  // functionality (a future endpoint's params would just vanish with no
+  // error). This pins EXACT_PATHS/MINER_SUBPATHS and KNOWN_PARAMS to the
+  // SAME source of truth so a future divergence between them is caught
+  // here rather than discovered as a mysteriously-ignored query param.
+  for (const p of EXACT_PATHS) {
+    assert.ok(Object.prototype.hasOwnProperty.call(KNOWN_PARAMS, p),
+      `${p} is in EXACT_PATHS but has no KNOWN_PARAMS entry`);
+  }
+  for (const sub of MINER_SUBPATHS) {
+    const key = `miner:${sub}`;
+    assert.ok(Object.prototype.hasOwnProperty.call(KNOWN_PARAMS, key),
+      `${key} is in MINER_SUBPATHS but has no KNOWN_PARAMS entry`);
+  }
+  assert.ok(Object.prototype.hasOwnProperty.call(KNOWN_PARAMS, 'miner:address'),
+    'the bare /api/v1/miners/:address route has no KNOWN_PARAMS entry');
+});
+
+test('ITEM1 INVARIANT: cacheKeyFor is always host+pathname+canonicalQueryFor\'s own output — key and forwarded query can never diverge', () => {
+  // Corpus spans valid, clamped, invalid, duplicated, empty-valued and
+  // unknown-param cases across several endpoints, per the coordinator's
+  // spec. Every prior test exercises ONE of cacheKeyFor/canonicalQueryFor;
+  // this is the only test that checks they AGREE, which is the actual
+  // architectural safety property Task 8's forwarding contract depends on.
+  const corpus = [
+    'https://api.wyltekpool.com/api/v1/pool',
+    'https://api.wyltekpool.com/api/v1/pool?cursor=2026-08-24T00:00:00.000Z',   // known-elsewhere param, unknown here
+    'https://api.wyltekpool.com/api/v1/blocks',                                  // empty query
+    'https://api.wyltekpool.com/api/v1/blocks?limit=20',                        // valid
+    'https://api.wyltekpool.com/api/v1/blocks?limit=999999',                    // clamped
+    'https://api.wyltekpool.com/api/v1/blocks?limit=abc',                       // invalid, dropped
+    'https://api.wyltekpool.com/api/v1/blocks?limit=20&limit=50',               // duplicated
+    'https://api.wyltekpool.com/api/v1/blocks?limit=',                          // empty-valued
+    'https://api.wyltekpool.com/api/v1/blocks?cachebust=1234',                  // unknown param name
+    'https://api.wyltekpool.com/api/v1/blocks?cursor=epoch',                    // invalid cursor (Postgres-only literal)
+    'https://api.wyltekpool.com/api/v1/blocks?cursor=2026-08-24T00:00:00.000Z&limit=10', // combined
+    'https://api.wyltekpool.com/api/v1/miners/top?limit=999999',                // per-route clamp
+    'https://api.wyltekpool.com/api/v1/miners/top?limit=',                      // empty-valued
+    `https://api.wyltekpool.com/api/v1/miners/${ADDR}`,                         // no known params on this route
+    `https://api.wyltekpool.com/api/v1/miners/${ADDR}?limit=20`,                // known-elsewhere param, unknown here
+    `https://api.wyltekpool.com/api/v1/miners/${ADDR}/shares?window=24h`,       // valid enum
+    `https://api.wyltekpool.com/api/v1/miners/${ADDR}/shares?window=bogus`,     // invalid enum
+    `https://api.wyltekpool.com/api/v1/miners/${ADDR}/hashrate-window?hours=999`, // clamped
+    `https://api.wyltekpool.com/api/v1/miners/${ADDR}/workers`,                 // no known params
+    'https://api.wyltekpool.com/api/v1/payouts?limit=999999',                   // clamped
+    'https://api.wyltekpool.com/api/v1/admin/payouts/pause?limit=1',            // disallowed path — invariant must still hold
+  ];
+  for (const url of corpus) {
+    const u = new URL(url);
+    const q = canonicalQueryFor(url);
+    const expected = `https://${u.hostname.toLowerCase()}${u.pathname}${q ? '?' + q : ''}`;
+    assert.strictEqual(cacheKeyFor(url), expected, `cacheKeyFor must equal host+pathname+canonicalQueryFor for ${url}`);
+  }
+});
+
+test('ITEM2 decideRequest: an allowed path returns a consistent decision — key, canonical originUrl, ttl, bucket', () => {
+  const url = 'https://api.wyltekpool.com/api/v1/blocks?limit=999999&cachebust=xyz';
+  const d = decideRequest(url, 'https://origin.internal');
+  assert.strictEqual(d.allowed, true);
+  assert.strictEqual(d.ttl, 60);
+  assert.strictEqual(d.bucket, 'feed');
+  assert.strictEqual(d.key, cacheKeyFor(url));
+  assert.strictEqual(d.originUrl, 'https://origin.internal/api/v1/blocks?limit=100');
+});
+
+test('ITEM2 decideRequest: a denied path never hands back a usable key or originUrl', () => {
+  const d = decideRequest('https://api.wyltekpool.com/admin', 'https://origin.internal');
+  assert.strictEqual(d.allowed, false);
+  assert.strictEqual(d.key, undefined);
+  assert.strictEqual(d.originUrl, undefined);
+  assert.strictEqual(d.ttl, 0);
+});
+
+test('ITEM2 decideRequest: originUrl always carries the canonical query, never the raw one', () => {
+  const d = decideRequest('https://api.wyltekpool.com/api/v1/blocks?cursor=epoch&limit=abc', 'https://origin.internal');
+  assert.strictEqual(d.allowed, true);
+  assert.strictEqual(d.originUrl, 'https://origin.internal/api/v1/blocks',
+    'both params fail canonicalisation and must be dropped from the forwarded URL entirely, not passed through raw');
 });
