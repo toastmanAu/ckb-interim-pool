@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 const SITE = join(dirname(fileURLToPath(import.meta.url)), '..', 'site');
 
 // Later tasks append their page here as they are created.
-const PAGES = ['index.html'];
+const PAGES = ['index.html', 'start.html'];
 
 const read = p => readFileSync(join(SITE, p), 'utf8');
 

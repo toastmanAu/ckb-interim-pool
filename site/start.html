@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get Started — Wyltek Pool</title>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header>
+  <div class="brand">wyltek<span>pool</span></div>
+  <nav>
+    <a href="index.html">Home</a>
+    <a href="start.html" aria-current="page">Get Started</a>
+    <a href="stats.html">Stats</a>
+    <a href="miner.html">Your Stats</a>
+    <a href="faq.html">FAQ</a>
+  </nav>
+</header>
+
+<main>
+  <h1>Get started</h1>
+  <p class="lede">You need a CKB address and a miner. There is no signup and no account —
+     your payout address <em>is</em> your identity on the pool.</p>
+
+  <div id="beta-notice"></div>
+
+  <h2>1 · Get a CKB address</h2>
+  <p>Any CKB wallet works — Neuron, JoyID, or an exchange deposit address you control.
+     Payouts go to this address directly. Double-check it: the pool pays what you give it,
+     and a mistyped address cannot be recovered.</p>
+
+  <h2>2 · Choose your endpoint</h2>
+  <div class="overflow"><table>
+    <thead><tr><th>Region</th><th>Stratum URL</th></tr></thead>
+    <tbody id="endpoints"></tbody>
+  </table></div>
+  <p class="faint">Use the region closest to you. Lower latency means fewer stale shares.</p>
+
+  <h2>3 · Configure your miner</h2>
+  <p>Your username is your payout address, optionally followed by a dot and a worker name
+     so you can tell your rigs apart on the stats page. The password is ignored.</p>
+  <pre><code>Username:  &lt;YOUR_CKB_ADDRESS&gt;.&lt;WORKER_NAME&gt;
+Password:  x</code></pre>
+  <p>For example, a rig named <code>k7-01</code>:</p>
+  <pre><code id="example-user">ckb1qyq…</code></pre>
+
+  <h3>Goldshell / generic Stratum ASIC</h3>
+  <pre><code>Pool URL:  stratum+tcp://<span id="ex-host">…</span>:<span id="ex-port">…</span>
+Worker:    &lt;YOUR_CKB_ADDRESS&gt;.k7-01
+Password:  x</code></pre>
+
+  <h3>ckb-stratum-proxy / command-line miners</h3>
+  <pre><code>-o stratum+tcp://<span id="ex-host2">…</span>:<span id="ex-port2">…</span> -u &lt;YOUR_CKB_ADDRESS&gt;.k7-01 -p x</code></pre>
+
+  <h2>4 · Check it is working</h2>
+  <p>Within a minute or two your worker appears on
+     <a href="miner.html">your stats page</a>. Paste your payout address there —
+     no login required. If nothing appears after five minutes, see the FAQ.</p>
+
+  <h2>Difficulty</h2>
+  <p>The pool sets your share difficulty automatically and adjusts it to your hashrate
+     (vardiff). You do not need to configure it. A new rig may show an erratic hashrate
+     for the first few minutes while difficulty settles — this is normal and does not
+     cost you anything, because payment is weighted by the difficulty of each share.</p>
+
+  <h2>Pool policy</h2>
+  <p id="policy" class="faint">Loading policy…</p>
+
+  <div class="notice">
+    <strong>Before you point real hashrate here:</strong> this is an operator-custodied pool.
+    Read the <a href="terms.html">terms and risk disclosure</a>.
+  </div>
+</main>
+
+<footer>wyltekpool.com · <a href="terms.html">Terms</a> · <a href="faq.html">FAQ</a></footer>
+
+<script type="module">
+import { ENDPOINTS, LAUNCH_STATE, SUPPORT_URL } from './assets/config.js';
+import { fill, policyLine } from './assets/api.js';
+import { esc } from './assets/format.js';
+
+const beta = LAUNCH_STATE !== 'public';
+
+document.querySelector('#beta-notice').innerHTML = beta
+  ? `<div class="notice"><strong>Private beta.</strong> The pool is running but not yet
+     open to the public. Endpoints below are reachable by invited testers only
+     ${SUPPORT_URL ? `— <a href="${esc(SUPPORT_URL)}">ask for access</a>` : ''}.</div>`
+  : '';
+
+document.querySelector('#endpoints').innerHTML = ENDPOINTS.map(e =>
+  `<tr><td>${esc(e.region)}</td><td class="mono">stratum+tcp://${esc(e.host)}:${esc(e.port)}</td></tr>`
+).join('');
+
+const first = ENDPOINTS[0];
+for (const id of ['ex-host', 'ex-host2']) document.querySelector('#' + id).textContent = first.host;
+for (const id of ['ex-port', 'ex-port2']) document.querySelector('#' + id).textContent = String(first.port);
+document.querySelector('#example-user').textContent =
+  'ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v.k7-01';
+
+fill('#policy', async () => esc(await policyLine()));
+</script>
+</body>
+</html>
