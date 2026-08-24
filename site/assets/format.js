@@ -37,9 +37,12 @@ export function ts(iso) {
   return iso ? new Date(iso).toLocaleString() : '—';
 }
 
+const OK_STATES = new Set(['MATURE', 'CONFIRMED', 'SETTLED_TO_LEDGER', 'PAID', 'active']);
+const BAD_STATES = new Set(['ORPHANED', 'REJECTED', 'INVALID', 'FAILED', 'error']);
+
 export function stateClass(s) {
-  if (/MATURE|CONFIRMED|SETTLED_TO_LEDGER|PAID|active/.test(s)) return 'ok';
-  if (/ORPHANED|REJECTED|INVALID|FAILED|error/.test(s)) return 'bad';
+  if (OK_STATES.has(s)) return 'ok';
+  if (BAD_STATES.has(s)) return 'bad';
   return 'pending';
 }
 

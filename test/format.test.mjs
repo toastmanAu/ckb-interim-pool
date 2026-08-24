@@ -39,6 +39,12 @@ test('stateClass: maps pool states to display classes', () => {
   assert.strictEqual(stateClass('ORPHANED'), 'bad');
   assert.strictEqual(stateClass('REJECTED'), 'bad');
   assert.strictEqual(stateClass('CREATED'), 'pending');
+  // Regression guard: CANONICAL_IMMATURE is a real block state that can still be orphaned
+  // It must be 'pending' (amber), not 'ok' (green).
+  assert.strictEqual(stateClass('CANONICAL_IMMATURE'), 'pending');
+  assert.strictEqual(stateClass('IMMATURE'), 'pending');
+  assert.strictEqual(stateClass('NODE_ACCEPTED'), 'pending');
+  assert.strictEqual(stateClass('unknown'), 'pending');
 });
 
 test('stateBadge: escapes the state it renders', () => {
