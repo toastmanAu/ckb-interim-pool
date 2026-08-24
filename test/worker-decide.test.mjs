@@ -1,5 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert';
+
+// Cloudflare Workers always run in UTC — there is no local timezone concept
+// in a Workers isolate. Node's Date.parse has an implementation-defined
+// legacy fallback for date-only strings that fall outside the strict ISO
+// 8601 extended subset (e.g. a 5-digit year like "10000-01-01"), and that
+// fallback CAN consult the process's ambient TZ. On a dev/CI machine with a
+// non-UTC TZ this makes such inputs parse to a DIFFERENT (and still
+// 24-character, still in-range) instant than they do in production — a
+// false negative for the ISO-expanded-year regression tests below, and
+// pure test-environment flakiness having nothing to do with decide.js
+// itself. Forcing UTC here makes this file's behaviour match the actual
+// runtime deterministically, on any machine.
+process.env.TZ = 'UTC';
+
 import {
   isAllowedPath, ttlFor, cacheKeyFor, canonicalQueryFor, decideRequest, bucketFor,
   rateVerdict, corsHeadersFor, LIMITS, KNOWN_PARAMS, ALLOWED_ORIGINS,
@@ -223,6 +237,61 @@ test('ITEM3: a Date.parse-tolerant but Postgres-hostile cursor spelling never re
   assert.match(q, /^cursor=\d{4}-\d{2}-\d{2}T/, `expected a canonical ISO instant, got: ${q}`);
 });
 
+test('FINDING 1/5: cursor drops a year > 9999 rather than forwarding the ISO expanded-year form', () => {
+  // Round-2 regression: these WORKED in round 2 (forwarded raw — Postgres's
+  // timestamptz range runs to 294276 AD) but round 3's ISO canonicalisation
+  // rewrote them into toISOString()'s expanded-year form (a leading +/- and
+  // a six-digit year), which Postgres's timestamptz parser rejects outright.
+  const base = 'https://api.wyltekpool.com/api/v1/blocks';
+  const bareQuery = canonicalQueryFor(base);
+  assert.strictEqual(canonicalQueryFor(`${base}?cursor=10000-01-01`), bareQuery,
+    'a year > 9999 must be dropped, not forwarded in the expanded-year form');
+  assert.strictEqual(canonicalQueryFor(`${base}?cursor=275760-09-13`), bareQuery,
+    'a year > 9999 must be dropped, not forwarded in the expanded-year form');
+});
+
+test('FINDING 2/5: cursor drops year 0000', () => {
+  // Residual, not new: round 2 also forwarded this raw and Postgres
+  // rejected it too — the same invalid-input-syntax 500 class Item 3 was
+  // chartered to close. toISOString() happily emits "0000-...", a 24-char
+  // string that a bare length check alone would NOT catch.
+  const base = 'https://api.wyltekpool.com/api/v1/blocks';
+  const bareQuery = canonicalQueryFor(base);
+  assert.strictEqual(canonicalQueryFor(`${base}?cursor=0000-01-01`), bareQuery,
+    'year 0000 must be dropped — toISOString() emits it but Postgres rejects it');
+});
+
+test('FINDING 3/5: cursor drops a negative year', () => {
+  const base = 'https://api.wyltekpool.com/api/v1/blocks';
+  const bareQuery = canonicalQueryFor(base);
+  assert.strictEqual(canonicalQueryFor(`${base}?cursor=-000001-01-01`), bareQuery,
+    'a negative year must be dropped, not forwarded in the expanded-year form');
+});
+
+test('FINDING 4/5: cursor drops the Date range boundary instants rather than forwarding them in expanded-year form', () => {
+  // The +/-8.64e15ms Date range boundaries — the most extreme instants
+  // Date.parse will ever accept — must also be dropped. '+' must be
+  // percent-encoded (%2B) in the fixture: a raw '+' in a query string is
+  // decoded as a space by URLSearchParams (x-www-form-urlencoded rules).
+  const base = 'https://api.wyltekpool.com/api/v1/blocks';
+  const bareQuery = canonicalQueryFor(base);
+  assert.strictEqual(canonicalQueryFor(`${base}?cursor=%2B275760-09-13T00:00:00.000Z`), bareQuery,
+    'the maximum Date instant must be dropped, not forwarded in the expanded-year form');
+  assert.strictEqual(canonicalQueryFor(`${base}?cursor=-271821-04-20T00:00:00.000Z`), bareQuery,
+    'the minimum Date instant must be dropped, not forwarded in the expanded-year form');
+});
+
+test('FINDING 5/5: an ordinary cursor still survives and still collapses its aliases (no regression of ITEM 3\'s actual win)', () => {
+  const base = 'https://api.wyltekpool.com/api/v1/blocks';
+  assert.strictEqual(canonicalQueryFor(`${base}?cursor=2026-08-24T00:00:00.000Z`),
+    'cursor=2026-08-24T00%3A00%3A00.000Z',
+    'an ordinary, in-range cursor must still survive canonicalisation');
+  // Re-confirm the ITEM3 alias-collapse win still holds after this fix.
+  const iso = cacheKeyFor(`${base}?cursor=2026-08-24T00:00:00.000Z`);
+  const human = cacheKeyFor(`${base}?cursor=Aug 24 2026 UTC`);
+  assert.strictEqual(iso, human, 'aliases of an ordinary instant must still collapse onto one key');
+});
+
 test('C3: isAllowedPath rejects malformed miner paths with doubled or trailing slashes', () => {
   const ADDR = 'ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v';
   for (const p of [
@@ -328,6 +397,12 @@ test('ITEM1 INVARIANT: cacheKeyFor is always host+pathname+canonicalQueryFor\'s 
     `https://api.wyltekpool.com/api/v1/miners/${ADDR}/workers`,                 // no known params
     'https://api.wyltekpool.com/api/v1/payouts?limit=999999',                   // clamped
     'https://api.wyltekpool.com/api/v1/admin/payouts/pause?limit=1',            // disallowed path — invariant must still hold
+    // LOW2: every entry above shares one already-lowercase, no-port host, so
+    // the host component of the key was entirely unpinned — a future
+    // hostname->host swap (which would silently fold the port into the key)
+    // or a dropped .toLowerCase() would still pass every case above.
+    'https://API.WylTekPool.com/api/v1/pool',                                    // uppercase host
+    'https://api.wyltekpool.com:8443/api/v1/pool',                               // explicit port
   ];
   for (const url of corpus) {
     const u = new URL(url);
@@ -360,4 +435,23 @@ test('ITEM2 decideRequest: originUrl always carries the canonical query, never t
   assert.strictEqual(d.allowed, true);
   assert.strictEqual(d.originUrl, 'https://origin.internal/api/v1/blocks',
     'both params fail canonicalisation and must be dropped from the forwarded URL entirely, not passed through raw');
+});
+
+test('LOW1: decideRequest validates originBase unconditionally, whether the path is allowed or denied', () => {
+  const deniedUrl = 'https://api.wyltekpool.com/admin';
+  const allowedUrl = 'https://api.wyltekpool.com/api/v1/pool';
+  for (const bad of [undefined, null, '', '//evil.com']) {
+    assert.throws(() => decideRequest(deniedUrl, bad), /Invalid URL/,
+      `a denied path must reject originBase=${JSON.stringify(bad)} too, not silently ignore it`);
+    assert.throws(() => decideRequest(allowedUrl, bad), /Invalid URL/,
+      `an allowed path must reject originBase=${JSON.stringify(bad)}`);
+  }
+});
+
+test('LOW1: decideRequest builds originUrl via real URL construction, tolerating a trailing slash on originBase', () => {
+  const url = 'https://api.wyltekpool.com/api/v1/blocks?limit=20';
+  const withSlash = decideRequest(url, 'https://origin.internal/');
+  const withoutSlash = decideRequest(url, 'https://origin.internal');
+  assert.strictEqual(withSlash.originUrl, 'https://origin.internal/api/v1/blocks?limit=20');
+  assert.strictEqual(withoutSlash.originUrl, 'https://origin.internal/api/v1/blocks?limit=20');
 });

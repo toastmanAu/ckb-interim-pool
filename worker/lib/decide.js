@@ -194,15 +194,27 @@ function canonicalizeValue(spec, raw) {
       // spellings of the same moment (a UTC offset vs. 'Z', human-readable
       // formats, loose separators like "2026=08=24"), which would otherwise
       // mint a distinct cache key — and a distinct forwarded literal — per
-      // spelling for one identical result set. ISO 8601 with a 'Z' suffix
-      // is also the one format Postgres's timestamptz parser always
-      // accepts: some Date.parse-tolerant raw spellings are NOT valid
-      // Postgres timestamptz literals (`'2026=1'::timestamptz` raises
-      // "invalid input syntax") and previously reached the database raw —
-      // a 500 plus a logged error per crafted request. Canonicalising
-      // closes both: one key per instant, and a literal Postgres always
-      // accepts.
-      return new Date(ms).toISOString();
+      // spelling for one identical result set.
+      const iso = new Date(ms).toISOString();
+      // toISOString() is NOT always Postgres-safe, despite appearances:
+      // outside year 0001-9999 it emits ISO 8601 EXPANDED-YEAR form (a
+      // leading +/- and a six-digit year, e.g. "+275760-09-13T...Z"), and
+      // it emits year "0000" for the instant just before 0001-01-01.
+      // Postgres's timestamptz parser rejects all of those
+      // ('+010000-01-01T00:00:00.000Z'::timestamptz -> "ERROR: time zone
+      // displacement out of range"), even though its own valid range
+      // (4713 BC-294276 AD) is far wider than what it will accept in THIS
+      // literal syntax — so a raw, Date.parse-tolerant spelling of one of
+      // these out-of-range instants previously reached the database
+      // verbatim and raised "invalid input syntax", a 500 plus a logged
+      // error per crafted request (this is a REGRESSION from Round 2, which
+      // forwarded such cursors raw and let Postgres's own wider native
+      // range accept them; canonicalising to the expanded form broke that).
+      // Only the ordinary 24-character YYYY-MM-DDTHH:MM:SS.sssZ form (year
+      // 0001-9999) is safe to forward — anything else is dropped, exactly
+      // like an unparseable cursor (see NEW-C2): the origin then computes
+      // the genuine bare-request result instead of erroring.
+      return (iso.length === 24 && !iso.startsWith('0000-')) ? iso : null;
     }
     default:
       return null;
@@ -262,7 +274,10 @@ function cacheKeyFor(urlString) {
  * @param {string} urlString - the incoming request URL (its query is read
  *   but never forwarded verbatim — only its canonicalised form is).
  * @param {string} originBase - the origin's base URL, e.g.
- *   `https://internal-origin.example` (a trailing slash is tolerated).
+ *   `https://internal-origin.example` (a trailing slash is tolerated). Must
+ *   be a valid absolute URL — validated unconditionally (see below), even
+ *   for a denied path that never uses it, so a caller gets the same loud
+ *   failure regardless of what the request resolves to.
  * @returns {{
  *   allowed: boolean,
  *   key: (string|undefined),
@@ -279,6 +294,18 @@ function cacheKeyFor(urlString) {
  */
 function decideRequest(urlString, originBase) {
   const u = new URL(urlString);
+  // Validate originBase unconditionally, before the allowed/!allowed
+  // branch — not only when a path happens to be allowed and originUrl is
+  // actually built. Previously a missing/undefined originBase threw (via
+  // `.endsWith` on undefined) ONLY for an allowed path, while a denied path
+  // silently ignored it entirely; worse, a syntactically-present-but-wrong
+  // originBase never threw at all: '' produced a bare relative originUrl
+  // (no scheme/host), and '//evil.com' produced a protocol-relative one —
+  // both silently wrong rather than loudly rejected. `new URL(originBase)`
+  // throws for all of undefined/null/''/'//evil.com', and succeeds only for
+  // a genuine absolute URL, so the failure mode no longer depends on an
+  // orthogonal branch and can never silently construct a malformed target.
+  new URL(originBase);
   const allowed = isAllowedPath(u.pathname);
   const ttl = ttlFor(u.pathname);
   const bucket = bucketFor(u.pathname);
@@ -287,8 +314,7 @@ function decideRequest(urlString, originBase) {
   }
   const key = cacheKeyFor(urlString);
   const qs = canonicalQueryFor(urlString);
-  const base = originBase.endsWith('/') ? originBase.slice(0, -1) : originBase;
-  const originUrl = `${base}${u.pathname}${qs ? '?' + qs : ''}`;
+  const originUrl = new URL(`${u.pathname}${qs ? '?' + qs : ''}`, originBase).toString();
   return { allowed: true, key, originUrl, ttl, bucket };
 }
 
