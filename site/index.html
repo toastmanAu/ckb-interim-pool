@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wyltek Pool — CKB Mining Pool</title>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header>
+  <div class="brand">wyltek<span>pool</span></div>
+  <nav>
+    <a href="index.html" aria-current="page">Home</a>
+    <a href="start.html">Get Started</a>
+    <a href="stats.html">Stats</a>
+    <a href="miner.html">Your Stats</a>
+    <a href="faq.html">FAQ</a>
+  </nav>
+</header>
+
+<main>
+  <h1>Nervos CKB mining pool</h1>
+  <p class="lede">Difficulty-weighted PPLNS with regional low-latency edges.
+     Point a rig at the nearest endpoint and get paid to your own CKB address.</p>
+  <a class="btn" href="start.html">Start mining →</a>
+
+  <div class="notice">
+    <strong>Operator-custodied pool.</strong>
+    Rewards are held by the pool operator between block maturity and payout.
+    This is not a trust-minimised system — read the
+    <a href="terms.html">terms and risk disclosure</a> before mining here.
+  </div>
+
+  <h2>Pool right now</h2>
+  <div id="pool-cards" class="cards"><div class="unavailable">Loading…</div></div>
+  <p id="policy" class="faint" style="margin-top:14px;">Loading policy…</p>
+
+  <h2>Recent blocks</h2>
+  <div class="overflow"><table>
+    <thead><tr><th>Height</th><th>State</th><th>Reward</th><th>Found</th></tr></thead>
+    <tbody id="blocks"><tr><td colspan="4" class="unavailable">Loading…</td></tr></tbody>
+  </table></div>
+</main>
+
+<footer>wyltekpool.com · <a href="terms.html">Terms</a> · <a href="stats.html">Pool stats</a></footer>
+
+<script type="module">
+import { get, fill, policyLine } from './assets/api.js';
+import { hashrate, ckb, ts, stateBadge, esc } from './assets/format.js';
+
+fill('#pool-cards', async () => {
+  const p = await get('/api/v1/pool');
+  return [
+    ['Hashrate 1h', hashrate(p.hashrate_1h)],
+    ['Hashrate 24h', hashrate(p.hashrate_24h)],
+    ['Active miners', p.active_miners],
+    ['Active workers', p.active_workers],
+    ['Last block', p.last_block ? '#' + esc(p.last_block.height ?? '—') : '—'],
+  ].map(([l, v]) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div></div>`).join('');
+});
+
+fill('#policy', async () => esc(await policyLine()));
+
+fill('#blocks', async () => {
+  const { blocks } = await get('/api/v1/blocks?limit=10');
+  if (!blocks.length) return '<tr><td colspan="4" class="unavailable">No blocks found yet.</td></tr>';
+  return blocks.map(b => `<tr><td>${esc(b.height ?? '—')}</td><td>${stateBadge(b.state)}</td>`
+    + `<td>${b.reward_shannons ? ckb(b.reward_shannons) + ' CKB' : '—'}</td><td>${esc(ts(b.found_at))}</td></tr>`).join('');
+});
+</script>
+</body>
+</html>
