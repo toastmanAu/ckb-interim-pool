@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { balanceFor, ACCOUNTS } = require('../accounting/ledger.js');
 const { truncateAddress } = require('./truncate.js');
+const { clampLimit } = require('./clamp-limit.js');
 
 function json(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -111,7 +112,7 @@ function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) 
     },
 
     async 'GET /api/v1/payouts'(req, res) {
-      const limit = Math.min(Math.max(parseInt(req.query.limit || '25', 10) || 25, 1), 100);
+      const limit = clampLimit(req.query.limit, { def: 25, min: 1, max: 100 });
       // Only CONFIRMED batches are public: an unconfirmed batch is not yet
       // evidence of payment, and publishing one would overstate what the pool
       // has actually settled on chain.

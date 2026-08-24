@@ -143,11 +143,15 @@ test('GET /api/v1/payouts: confirmed batches only, addresses truncated', { timeo
   assert.strictEqual(payouts[0].amount_shannons, '120400000000');
   assert.strictEqual(payouts[0].tx_hash, '0x' + '11'.repeat(32));
   assert.strictEqual(payouts[0].address_truncated, 'ckb1qy…fwyw5v');
+  assert.strictEqual(payouts[0].batch_state, 'CONFIRMED');
 
   const body = JSON.stringify(payouts);
   assert.ok(!body.includes(PAID), 'full payout address must never appear in the feed');
   assert.ok(!body.includes(UNPAID), 'unconfirmed miner must not appear at all');
 
+  // The clamp itself is proven by the unit tests in test/clamp-limit.test.js
+  // (a 1-row table can't distinguish "clamped to 100" from "not clamped at
+  // all"); this is only a smoke check that an oversized limit doesn't error.
   const clamped = await fetch(base + '/api/v1/payouts?limit=9999').then(r => r.json());
-  assert.ok(clamped.payouts.length <= 100, 'limit is clamped');
+  assert.ok(Array.isArray(clamped.payouts), 'an oversized limit does not error');
 });
