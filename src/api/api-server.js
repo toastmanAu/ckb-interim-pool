@@ -11,6 +11,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { balanceFor, ACCOUNTS } = require('../accounting/ledger.js');
+const { truncateAddress } = require('./truncate.js');
 
 function json(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -106,6 +107,33 @@ function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) 
       return json(res, 200, {
         blocks: rows,
         next_cursor: rows.length === limit ? rows[rows.length - 1].found_at : null,
+      });
+    },
+
+    async 'GET /api/v1/payouts'(req, res) {
+      const limit = Math.min(Math.max(parseInt(req.query.limit || '25', 10) || 25, 1), 100);
+      // Only CONFIRMED batches are public: an unconfirmed batch is not yet
+      // evidence of payment, and publishing one would overstate what the pool
+      // has actually settled on chain.
+      const rows = (await db.query(
+        `SELECT m.payout_address, pi.amount_shannons::text AS amount_shannons,
+                pb.tx_hash, pb.confirmed_at, pb.state AS batch_state
+         FROM payout_batches pb
+         JOIN payout_items pi ON pi.batch_id = pb.id
+         JOIN miners m ON m.id = pi.miner_id
+         WHERE pb.state = 'CONFIRMED'
+         ORDER BY pb.confirmed_at DESC NULLS LAST
+         LIMIT $1`,
+        [limit],
+      )).rows;
+      return json(res, 200, {
+        payouts: rows.map(r => ({
+          address_truncated: truncateAddress(r.payout_address),
+          amount_shannons: r.amount_shannons,
+          tx_hash: r.tx_hash,
+          confirmed_at: r.confirmed_at,
+          batch_state: r.batch_state,
+        })),
       });
     },
 

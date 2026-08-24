@@ -107,3 +107,47 @@ test('round_work falls back to a bounded 24h window when no block has ever been 
   assert.ok(ageMs > 23.5 * 3600 * 1000 && ageMs < 24.5 * 3600 * 1000,
     `round_since should be ~24h ago (the fallback window) when no block exists, got age ${ageMs}ms`);
 });
+
+test('GET /api/v1/payouts: confirmed batches only, addresses truncated', { timeout: 60000, skip: !dbReady }, async t => {
+  const db = createDb(DB_URL);
+  t.after(() => db.close());
+  await db.migrate(MIGRATIONS);
+  await db.query('TRUNCATE share_events, blocks, miners, workers, sessions, ledger_entries, ingested_events, edges, edge_boots, payout_batches, payout_items CASCADE');
+
+  const PAID = 'ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v';
+  const UNPAID = 'ckb1qyqf92cnl8dqk0z0dxrxlz4kkkkkkkkkkkqzzzzzz';
+  const paid = (await db.query(`INSERT INTO miners (payout_address, network) VALUES ($1,'ckb') RETURNING id`, [PAID])).rows[0];
+  const unpaid = (await db.query(`INSERT INTO miners (payout_address, network) VALUES ($1,'ckb') RETURNING id`, [UNPAID])).rows[0];
+
+  const confirmed = uuidv7();
+  await db.query(
+    `INSERT INTO payout_batches (id, state, tx_hash, confirmed_at) VALUES ($1,'CONFIRMED',$2, now())`,
+    [confirmed, '0x' + '11'.repeat(32)],
+  );
+  await db.query(`INSERT INTO payout_items (batch_id, miner_id, amount_shannons, state) VALUES ($1,$2,'120400000000','PAID')`,
+    [confirmed, paid.id]);
+
+  const pending = uuidv7();
+  await db.query(`INSERT INTO payout_batches (id, state) VALUES ($1,'CREATED')`, [pending]);
+  await db.query(`INSERT INTO payout_items (batch_id, miner_id, amount_shannons, state) VALUES ($1,$2,'999900000000','RESERVED')`,
+    [pending, unpaid.id]);
+
+  const api = createApiServer({ db, policy: POLICY, logger: { log: () => {} } });
+  const server = api.server.listen(0, '127.0.0.1');
+  await new Promise(r => server.once('listening', r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const { payouts } = await fetch(base + '/api/v1/payouts').then(r => r.json());
+  assert.strictEqual(payouts.length, 1, 'only the CONFIRMED batch is public');
+  assert.strictEqual(payouts[0].amount_shannons, '120400000000');
+  assert.strictEqual(payouts[0].tx_hash, '0x' + '11'.repeat(32));
+  assert.strictEqual(payouts[0].address_truncated, 'ckb1qy…fwyw5v');
+
+  const body = JSON.stringify(payouts);
+  assert.ok(!body.includes(PAID), 'full payout address must never appear in the feed');
+  assert.ok(!body.includes(UNPAID), 'unconfirmed miner must not appear at all');
+
+  const clamped = await fetch(base + '/api/v1/payouts?limit=9999').then(r => r.json());
+  assert.ok(clamped.payouts.length <= 100, 'limit is clamped');
+});
