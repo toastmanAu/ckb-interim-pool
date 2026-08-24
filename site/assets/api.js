@@ -7,9 +7,11 @@
  */
 import { API_BASE } from './config.js';
 
+const RATE_LIMIT_MESSAGE = 'Rate limited — please wait a moment.';
+
 export async function get(path) {
   const res = await fetch(API_BASE + path, { headers: { 'Accept': 'application/json' } });
-  if (res.status === 429) throw new Error('Rate limited — please wait a moment.');
+  if (res.status === 429) throw new Error(RATE_LIMIT_MESSAGE);
   if (!res.ok) throw new Error(`API returned ${res.status}`);
   return res.json();
 }
@@ -17,6 +19,11 @@ export async function get(path) {
 /**
  * Render into `selector` using `loader`, showing a graceful message on failure.
  * `loader` returns an HTML string.
+ *
+ * Only the rate-limit case gets its own specific text; every other failure —
+ * a network error, a non-OK response, or a loader throwing on an unexpected
+ * response shape (e.g. a missing field) — shows the same generic message
+ * rather than surfacing a raw JS error string to the visitor.
  */
 export async function fill(selector, loader) {
   const el = document.querySelector(selector);
@@ -24,8 +31,8 @@ export async function fill(selector, loader) {
   try {
     el.innerHTML = await loader();
   } catch (e) {
-    el.innerHTML = `<div class="unavailable">${e.message === 'Failed to fetch'
-      ? 'Pool data unavailable right now.' : e.message}</div>`;
+    const message = e.message === RATE_LIMIT_MESSAGE ? e.message : 'Pool data unavailable right now.';
+    el.innerHTML = `<div class="unavailable">${message}</div>`;
   }
 }
 

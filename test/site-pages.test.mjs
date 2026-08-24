@@ -23,18 +23,27 @@ test('every page has a title and the shared navigation', () => {
 
 test('no page hardcodes a policy number', () => {
   // Fee, minimum payout, PPLNS window and maturity all come from /api/v1/policy
-  // at runtime. A pool advertising a fee it does not charge is indistinguishable
-  // from fraud, and hardcoding is exactly how that happens.
+  // at runtime — these pages must contain NO literal policy figure in their
+  // prose at all. This is checked structurally, not by phrase-matching: HTML
+  // tags (and their attributes — inline styles, viewBox, etc.) are stripped
+  // first so markup like width:100% or viewBox="0 0 100 100" can't trip the
+  // check, then the remaining text is rejected if it has a digit adjacent to
+  // "%", to "CKB", to "epoch"/"epochs", or to "x"/"×" immediately before
+  // "network"/"window" (the PPLNS-window phrasing). The "minimum payout"
+  // phrase check is a belt-and-braces extra on top of the structural checks,
+  // not the primary defense.
   const FORBIDDEN = [
-    /\b\d+(\.\d+)?\s*%\s*fee/i,
-    /fee[^<]{0,20}\b\d+(\.\d+)?\s*%/i,
-    /minimum payout[^<]{0,40}\d/i,
-    /\b\d{3,}\s*CKB\b/,
+    /\d\s*%|%\s*\d/,
+    /\d\s*CKB\b/i,
+    /\d\s*epochs?\b|epochs?\s*\d/i,
+    /\d\s*[x×]\s*(the\s+)?(network|window)/i,
+    /minimum payout[^\n]{0,40}\d/i,
   ];
   for (const p of PAGES) {
     const html = read(p);
+    const text = html.replace(/<[^>]*>/g, ' ');
     for (const re of FORBIDDEN) {
-      assert.ok(!re.test(html), `${p} appears to hardcode a policy value matching ${re}`);
+      assert.ok(!re.test(text), `${p} appears to hardcode a policy value matching ${re}`);
     }
   }
 });

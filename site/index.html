@@ -48,13 +48,22 @@
 import { get, fill, policyLine } from './assets/api.js';
 import { hashrate, ckb, ts, stateBadge, esc } from './assets/format.js';
 
+// Every value interpolated into innerHTML goes through esc(), including
+// numeric-looking ones like active_miners: the field behind a value can
+// change, and later pages render miner-supplied values (worker names, taken
+// verbatim from the stratum username) through this same pattern. Escaping
+// only the fields that look risky today is exactly how an unescaped field
+// slips through tomorrow. (stateBadge() is the one exception: it returns a
+// pre-escaped HTML fragment from format.js, so wrapping it in esc() again
+// would escape its own <span> markup.)
+
 fill('#pool-cards', async () => {
   const p = await get('/api/v1/pool');
   return [
-    ['Hashrate 1h', hashrate(p.hashrate_1h)],
-    ['Hashrate 24h', hashrate(p.hashrate_24h)],
-    ['Active miners', p.active_miners],
-    ['Active workers', p.active_workers],
+    ['Hashrate 1h', esc(hashrate(p.hashrate_1h))],
+    ['Hashrate 24h', esc(hashrate(p.hashrate_24h))],
+    ['Active miners', esc(p.active_miners)],
+    ['Active workers', esc(p.active_workers)],
     ['Last block', p.last_block ? '#' + esc(p.last_block.height ?? '—') : '—'],
   ].map(([l, v]) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div></div>`).join('');
 });
@@ -65,7 +74,7 @@ fill('#blocks', async () => {
   const { blocks } = await get('/api/v1/blocks?limit=10');
   if (!blocks.length) return '<tr><td colspan="4" class="unavailable">No blocks found yet.</td></tr>';
   return blocks.map(b => `<tr><td>${esc(b.height ?? '—')}</td><td>${stateBadge(b.state)}</td>`
-    + `<td>${b.reward_shannons ? ckb(b.reward_shannons) + ' CKB' : '—'}</td><td>${esc(ts(b.found_at))}</td></tr>`).join('');
+    + `<td>${b.reward_shannons ? esc(ckb(b.reward_shannons)) + ' CKB' : '—'}</td><td>${esc(ts(b.found_at))}</td></tr>`).join('');
 });
 </script>
 </body>
