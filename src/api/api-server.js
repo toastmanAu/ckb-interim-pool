@@ -138,6 +138,31 @@ function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) 
       });
     },
 
+    async 'GET /api/v1/miners/top'(req, res) {
+      const limit = clampLimit(req.query.limit, { def: 25, min: 1, max: 50 });
+      const rows = (await db.query(
+        `SELECT m.payout_address,
+                COALESCE(sum(s.work_units) FILTER (WHERE s.accepted_at > now() - interval '1 hour'),0)::text  AS work_1h,
+                COALESCE(sum(s.work_units) FILTER (WHERE s.accepted_at > now() - interval '24 hours'),0)::text AS work_24h,
+                count(DISTINCT s.worker_id)::int AS workers
+         FROM miners m
+         JOIN share_events s ON s.miner_id = m.id
+         WHERE s.accepted_at > now() - interval '24 hours'
+         GROUP BY m.id, m.payout_address
+         ORDER BY 2 DESC
+         LIMIT $1`,
+        [limit],
+      )).rows;
+      return json(res, 200, {
+        miners: rows.map(r => ({
+          address_truncated: truncateAddress(r.payout_address),
+          work_1h: r.work_1h,
+          work_24h: r.work_24h,
+          workers: r.workers,
+        })),
+      });
+    },
+
     async 'GET /api/v1/miners/:address'(req, res) {
       const addr = req.params.address;
       const m = (await db.query(`SELECT id, payout_address, network, first_seen_at, last_seen_at FROM miners WHERE payout_address = $1`, [addr])).rows[0];
@@ -268,9 +293,13 @@ function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) 
       const key0 = `GET /api/v1/${rest[0]}`;
       if (rest.length === 1) handler = routes[key0];
       else if (rest[0] === 'miners') {
-        const mkey = `GET /api/v1/miners/:address/${rest[2] || ''}`;
-        handler = routes[rest.length === 2 ? 'GET /api/v1/miners/:address' : mkey];
-        params = { address: rest[1] };
+        if (rest.length === 2 && rest[1] === 'top') {
+          handler = routes['GET /api/v1/miners/top'];
+        } else {
+          const mkey = `GET /api/v1/miners/:address/${rest[2] || ''}`;
+          handler = routes[rest.length === 2 ? 'GET /api/v1/miners/:address' : mkey];
+          params = { address: rest[1] };
+        }
       } else if (rest[0] === 'blocks') {
         handler = routes['GET /api/v1/blocks'];
       }

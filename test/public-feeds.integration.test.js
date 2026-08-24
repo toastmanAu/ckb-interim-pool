@@ -155,3 +155,48 @@ test('GET /api/v1/payouts: confirmed batches only, addresses truncated', { timeo
   const clamped = await fetch(base + '/api/v1/payouts?limit=9999').then(r => r.json());
   assert.ok(Array.isArray(clamped.payouts), 'an oversized limit does not error');
 });
+
+test('GET /api/v1/miners/top: ranked, truncated, excludes idle miners', { timeout: 60000, skip: !dbReady }, async t => {
+  const db = createDb(DB_URL);
+  t.after(() => db.close());
+  await db.migrate(MIGRATIONS);
+  await db.query('TRUNCATE share_events, blocks, miners, workers, sessions, ledger_entries, ingested_events, edges, edge_boots, payout_batches, payout_items CASCADE');
+  await db.query(`INSERT INTO edges (id, region, status) VALUES ($1,'test','active')`, [EDGE]);
+
+  const BIG = 'ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v';
+  const SMALL = 'ckb1qyqf92cnl8dqk0z0dxrxlz4kkkkkkkkkkkqzzzzzz';
+  const IDLE = 'ckb1qyqidle0000000000000000000000000000qaaaaa';
+
+  const mk = async (addr, name) => {
+    const m = (await db.query(`INSERT INTO miners (payout_address, network) VALUES ($1,'ckb') RETURNING id`, [addr])).rows[0];
+    const w = (await db.query(`INSERT INTO workers (miner_id, worker_name) VALUES ($1,$2) RETURNING id`, [m.id, name])).rows[0];
+    return { m, w };
+  };
+  const big = await mk(BIG, 'k7-01');
+  const small = await mk(SMALL, 'k7-02');
+  await mk(IDLE, 'k7-03');   // registered but no shares at all
+
+  await seedShare(db, { minerId: big.m.id, workerId: big.w.id, seq: 1, secsAgo: 300, work: 8_000_000 });
+  await seedShare(db, { minerId: small.m.id, workerId: small.w.id, seq: 2, secsAgo: 300, work: 2_000_000 });
+
+  const api = createApiServer({ db, policy: POLICY, logger: { log: () => {} } });
+  const server = api.server.listen(0, '127.0.0.1');
+  await new Promise(r => server.once('listening', r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const { miners } = await fetch(base + '/api/v1/miners/top').then(r => r.json());
+  assert.strictEqual(miners.length, 2, 'miners with no recent work are excluded');
+  assert.strictEqual(miners[0].address_truncated, 'ckb1qy…fwyw5v', 'ranked by 1h work descending');
+  assert.strictEqual(miners[0].work_1h, '8000000');
+  assert.strictEqual(miners[0].workers, 1);
+
+  const body = JSON.stringify(miners);
+  for (const full of [BIG, SMALL, IDLE]) {
+    assert.ok(!body.includes(full), `full address ${full} must never appear in the leaderboard`);
+  }
+
+  // `top` must not be mistaken for a payout address by the :address route.
+  assert.ok(!('error' in await fetch(base + '/api/v1/miners/top').then(r => r.json())),
+    '/miners/top routes to the leaderboard, not the address lookup');
+});
