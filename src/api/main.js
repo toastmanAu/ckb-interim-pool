@@ -12,7 +12,8 @@ const { createDb } = require('../accounting/db.js');
 const { createApiServer } = require('./api-server.js');
 
 (async () => {
-  const db = createDb(process.env.POOL_DB_URL || 'postgres://pool:pooltest@127.0.0.1:5433/pooltest');
+  const db = createDb(process.env.POOL_DB_URL || 'postgres://pool:pooltest@127.0.0.1:5433/pooltest',
+    { statementTimeoutMs: parseInt(process.env.POOL_API_STATEMENT_TIMEOUT_MS || '5000', 10) });
   const port = parseInt(process.env.POOL_API_PORT || '8080', 10);
   const policy = {
     feeBps: parseInt(process.env.POOL_FEE_BPS || '100', 10),

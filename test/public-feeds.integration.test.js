@@ -1,0 +1,71 @@
+'use strict';
+/**
+ * public-feeds.integration.test.js — public feed endpoints against PostgreSQL.
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const { execSync } = require('node:child_process');
+const path = require('node:path');
+
+const { createDb } = require('../src/accounting/db.js');
+const { createApiServer } = require('../src/api/api-server.js');
+const { uuidv7 } = require('../src/common/ids.js');
+const { destructiveDbUrl } = require('./tools/test-db.js');
+
+const DB_URL = destructiveDbUrl();   // refuses to point at the live database
+const MIGRATIONS = path.join(__dirname, '..', 'db', 'migrations');
+
+let dbReady = false;
+try {
+  execSync(`docker exec pool-pg-test pg_isready -U pool >/dev/null 2>&1`);
+  dbReady = true;
+} catch { dbReady = false; }
+
+const EDGE = 'test-edge-feeds';
+const BOOT = 'aabbccdd00112233445566778899eef0';
+const POLICY = { feeBps: 100, pplnsWindow: '2.0', minimumPayoutShannons: '100000000000' };
+
+async function seedShare(db, { minerId, workerId, seq, secsAgo, work }) {
+  await db.query(
+    `INSERT INTO share_events (id, edge_id, boot_id, edge_seq, session_id, miner_id, worker_id,
+       job_id, template_work_id, work_units, assigned_target, pow_hash, nonce, hash, accepted_at, is_block_candidate)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'0x1',$9,'q','${'ab'.repeat(32)}',$10,'${'0x' + 'ef'.repeat(32)}',
+             now() - make_interval(secs => $11), false)`,
+    [uuidv7(), EDGE, BOOT, seq, uuidv7(), minerId, workerId, `j${seq}`, String(work),
+     `0x${seq.toString(16).padStart(32, '0')}`, secsAgo],
+  );
+}
+
+test('round_work is bounded, not a full-table scan', { timeout: 60000, skip: !dbReady }, async t => {
+  const db = createDb(DB_URL);
+  t.after(() => db.close());
+  await db.migrate(MIGRATIONS);
+  await db.query('TRUNCATE share_events, blocks, miners, workers, sessions, ledger_entries, ingested_events, edges, edge_boots, payout_batches, payout_items CASCADE');
+
+  const m = (await db.query(`INSERT INTO miners (payout_address, network) VALUES ($1,'ckb') RETURNING id`,
+    ['ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v'])).rows[0];
+  const w = (await db.query(`INSERT INTO workers (miner_id, worker_name) VALUES ($1,'k7-01') RETURNING id`, [m.id])).rows[0];
+  await db.query(`INSERT INTO edges (id, region, status) VALUES ($1,'test','active')`, [EDGE]);
+
+  // A block found one hour ago closes the previous round.
+  await db.query(
+    `INSERT INTO blocks (id, edge_id, boot_id, job_id, nonce, height, state, reward_shannons, found_at)
+     VALUES ($1,$2,$3,'j0','${'0x' + 'aa'.repeat(16)}',100,'MATURE','110000000000', now() - interval '1 hour')`,
+    [uuidv7(), EDGE, BOOT],
+  );
+  // Ancient work (before the block) must NOT count toward the current round.
+  await seedShare(db, { minerId: m.id, workerId: w.id, seq: 1, secsAgo: 7200, work: 9_000_000 });
+  // Work since the block MUST count.
+  await seedShare(db, { minerId: m.id, workerId: w.id, seq: 2, secsAgo: 600, work: 4_000_000 });
+
+  const api = createApiServer({ db, policy: POLICY, logger: { log: () => {} } });
+  const server = api.server.listen(0, '127.0.0.1');
+  await new Promise(r => server.once('listening', r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const pool = await fetch(base + '/api/v1/pool').then(r => r.json());
+
+  assert.strictEqual(pool.round_work, '4000000',
+    'round work counts only shares accepted since the last block was found');
+  assert.ok('round_window_hours' in pool, 'pool exposes the round window it used');
+});
