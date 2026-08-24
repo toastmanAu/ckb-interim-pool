@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pool Stats — Wyltek Pool</title>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header>
+  <div class="brand">wyltek<span>pool</span></div>
+  <nav>
+    <a href="index.html">Home</a>
+    <a href="start.html">Get Started</a>
+    <a href="stats.html" aria-current="page">Stats</a>
+    <a href="miner.html">Your Stats</a>
+    <a href="faq.html">FAQ</a>
+  </nav>
+</header>
+
+<main>
+  <h1>Pool stats</h1>
+  <p class="faint">Updates roughly every minute.</p>
+
+  <h2>Pool</h2>
+  <div id="pool-cards" class="cards"><div class="unavailable">Loading…</div></div>
+
+  <h2>Network</h2>
+  <div id="network-cards" class="cards"><div class="unavailable">Loading…</div></div>
+
+  <h2>Regions</h2>
+  <div class="overflow"><table>
+    <thead><tr><th>Edge</th><th>Region</th><th>Status</th><th>Last seen</th></tr></thead>
+    <tbody id="edges"><tr><td colspan="4" class="unavailable">Loading…</td></tr></tbody>
+  </table></div>
+
+  <h2>Top miners (24h)</h2>
+  <div class="overflow"><table>
+    <thead><tr><th>#</th><th>Miner</th><th>Hashrate 1h</th><th>Hashrate 24h</th><th>Workers</th></tr></thead>
+    <tbody id="top"><tr><td colspan="5" class="unavailable">Loading…</td></tr></tbody>
+  </table></div>
+  <p class="faint">Addresses are shortened. Look up your own full address on
+     <a href="miner.html">your stats page</a>.</p>
+
+  <h2>Recent payments</h2>
+  <div class="overflow"><table>
+    <thead><tr><th>Miner</th><th>Amount</th><th>Transaction</th><th>Confirmed</th></tr></thead>
+    <tbody id="payouts"><tr><td colspan="4" class="unavailable">Loading…</td></tr></tbody>
+  </table></div>
+
+  <h2>Recent blocks</h2>
+  <div class="overflow"><table>
+    <thead><tr><th>Height</th><th>State</th><th>Reward</th><th>Region</th><th>Found</th></tr></thead>
+    <tbody id="blocks"><tr><td colspan="5" class="unavailable">Loading…</td></tr></tbody>
+  </table></div>
+</main>
+
+<footer>wyltekpool.com · <a href="terms.html">Terms</a> · <a href="faq.html">FAQ</a></footer>
+
+<script type="module">
+import { get, fill } from './assets/api.js';
+import { hashrate, ckb, ts, stateBadge, esc } from './assets/format.js';
+
+// Every interpolated value goes through esc(), including numeric-looking
+// ones and the output of hashrate()/ckb() — see site/index.html for the
+// rationale. stateBadge() is the one exception: it self-escapes.
+const card = (l, v) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div></div>`;
+
+fill('#pool-cards', async () => {
+  const p = await get('/api/v1/pool');
+  return [
+    ['Hashrate 10m', hashrate(p.hashrate_10m)],
+    ['Hashrate 1h', hashrate(p.hashrate_1h)],
+    ['Hashrate 24h', hashrate(p.hashrate_24h)],
+    ['Active miners', p.active_miners],
+    ['Active workers', p.active_workers],
+    ['Round work', Number(p.round_work || 0).toExponential(2)],
+  ].map(([l, v]) => card(l, esc(v))).join('');
+});
+
+fill('#network-cards', async () => {
+  const n = await get('/api/v1/network');
+  if (!n.available) return card('Network', 'unavailable');
+  return [
+    ['Tip height', '#' + Number(n.tip_height).toLocaleString()],
+    ['Epoch', n.epoch],
+    ['Compact target', n.compact_target],
+  ].map(([l, v]) => card(l, esc(v))).join('');
+});
+
+fill('#edges', async () => {
+  const edges = await get('/api/v1/edges');
+  if (!edges.length) return '<tr><td colspan="4" class="unavailable">No regions registered.</td></tr>';
+  return edges.map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.region)}</td>`
+    + `<td>${stateBadge(e.status)}</td><td>${esc(ts(e.last_seen_at))}</td></tr>`).join('');
+});
+
+fill('#top', async () => {
+  const { miners } = await get('/api/v1/miners/top?limit=25');
+  if (!miners.length) return '<tr><td colspan="5" class="unavailable">No miners in the last 24 hours.</td></tr>';
+  return miners.map((m, i) => `<tr><td>${esc(i + 1)}</td><td class="mono">${esc(m.address_truncated)}</td>`
+    + `<td>${esc(hashrate(Number(m.work_1h) / 3600))}</td><td>${esc(hashrate(Number(m.work_24h) / 86400))}</td>`
+    + `<td>${esc(m.workers)}</td></tr>`).join('');
+});
+
+fill('#payouts', async () => {
+  const { payouts } = await get('/api/v1/payouts?limit=25');
+  if (!payouts.length) return '<tr><td colspan="4" class="unavailable">No payments yet.</td></tr>';
+  return payouts.map(p => `<tr><td class="mono">${esc(p.address_truncated)}</td>`
+    + `<td>${esc(ckb(p.amount_shannons))} CKB</td>`
+    + `<td class="mono">${p.tx_hash ? esc(p.tx_hash.slice(0, 14)) + '…' : '—'}</td>`
+    + `<td>${esc(ts(p.confirmed_at))}</td></tr>`).join('');
+});
+
+fill('#blocks', async () => {
+  const { blocks } = await get('/api/v1/blocks?limit=50');
+  if (!blocks.length) return '<tr><td colspan="5" class="unavailable">No blocks found yet.</td></tr>';
+  return blocks.map(b => `<tr><td>${esc(b.height ?? '—')}</td><td>${stateBadge(b.state)}</td>`
+    + `<td>${b.reward_shannons ? esc(ckb(b.reward_shannons)) + ' CKB' : '—'}</td>`
+    + `<td>${esc(b.edge_id)}</td><td>${esc(ts(b.found_at))}</td></tr>`).join('');
+});
+</script>
+</body>
+</html>
