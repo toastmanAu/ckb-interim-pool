@@ -37,8 +37,12 @@ export function ts(iso) {
   return iso ? new Date(iso).toLocaleString() : '—';
 }
 
-const OK_STATES = new Set(['MATURE', 'CONFIRMED', 'SETTLED_TO_LEDGER', 'PAID', 'active']);
-const BAD_STATES = new Set(['ORPHANED', 'REJECTED', 'INVALID', 'FAILED', 'error']);
+// State membership derived from:
+// - db/migrations/001-init.sql: schema defaults for blocks.state, payout_batches.state, payout_items.state
+// - src/**/*.js: every UPDATE ... SET state = '...' literal in block-tracker, payout-worker, etc.
+// When re-deriving, grep src/ for state assignments and check migration defaults.
+const OK_STATES = new Set(['MATURE', 'ALLOCATED', 'SETTLED_TO_LEDGER', 'CONFIRMED', 'active']);
+const BAD_STATES = new Set(['ORPHANED', 'NODE_REJECTED', 'ERROR']);
 
 export function stateClass(s) {
   if (OK_STATES.has(s)) return 'ok';

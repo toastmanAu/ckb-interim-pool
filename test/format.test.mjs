@@ -33,18 +33,33 @@ test('ts: renders an em dash for missing timestamps', () => {
 });
 
 test('stateClass: maps pool states to display classes', () => {
+  // OK states (green — settled or healthy)
   assert.strictEqual(stateClass('MATURE'), 'ok');
+  assert.strictEqual(stateClass('ALLOCATED'), 'ok');
+  assert.strictEqual(stateClass('SETTLED_TO_LEDGER'), 'ok');
   assert.strictEqual(stateClass('CONFIRMED'), 'ok');
   assert.strictEqual(stateClass('active'), 'ok');
+
+  // BAD states (red — failed)
   assert.strictEqual(stateClass('ORPHANED'), 'bad');
-  assert.strictEqual(stateClass('REJECTED'), 'bad');
-  assert.strictEqual(stateClass('CREATED'), 'pending');
-  // Regression guard: CANONICAL_IMMATURE is a real block state that can still be orphaned
-  // It must be 'pending' (amber), not 'ok' (green).
-  assert.strictEqual(stateClass('CANONICAL_IMMATURE'), 'pending');
-  assert.strictEqual(stateClass('IMMATURE'), 'pending');
+  assert.strictEqual(stateClass('NODE_REJECTED'), 'bad');
+  assert.strictEqual(stateClass('ERROR'), 'bad');
+
+  // In-flight states (pending/amber — not yet settled or failed)
+  assert.strictEqual(stateClass('CANDIDATE'), 'pending');
   assert.strictEqual(stateClass('NODE_ACCEPTED'), 'pending');
+  assert.strictEqual(stateClass('CANONICAL_IMMATURE'), 'pending');
+  assert.strictEqual(stateClass('CREATED'), 'pending');
+  assert.strictEqual(stateClass('BUILT'), 'pending');
+  assert.strictEqual(stateClass('BROADCAST'), 'pending');
+  assert.strictEqual(stateClass('RESERVED'), 'pending');
+  assert.strictEqual(stateClass('HELD'), 'pending');
+
+  // Unknown and nullish fall through to pending (safe default)
   assert.strictEqual(stateClass('unknown'), 'pending');
+  assert.strictEqual(stateClass(''), 'pending');
+  assert.strictEqual(stateClass(null), 'pending');
+  assert.strictEqual(stateClass(undefined), 'pending');
 });
 
 test('stateBadge: escapes the state it renders', () => {
