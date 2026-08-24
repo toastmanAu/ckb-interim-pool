@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your Stats — Wyltek Pool</title>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header>
+  <div class="brand">wyltek<span>pool</span></div>
+  <nav>
+    <a href="index.html">Home</a>
+    <a href="start.html">Get Started</a>
+    <a href="stats.html">Stats</a>
+    <a href="miner.html" aria-current="page">Your Stats</a>
+    <a href="faq.html">FAQ</a>
+  </nav>
+</header>
+
+<main>
+  <h1>Your stats</h1>
+  <p class="lede">Enter your payout address. There is no login — the address is the lookup key.</p>
+
+  <form id="lookup" style="margin:20px 0;">
+    <input type="text" id="address" placeholder="ckb1..." autocomplete="off" spellcheck="false">
+    <button class="btn" type="submit" style="margin-top:12px;">Look up</button>
+  </form>
+
+  <div id="result"><p class="faint">Enter an address above to see hashrate, balances and payouts.</p></div>
+</main>
+
+<footer>wyltekpool.com · <a href="terms.html">Terms</a> · <a href="faq.html">FAQ</a></footer>
+
+<script type="module">
+import { get, fill } from './assets/api.js';
+import { hashrate, ckb, ts, stateBadge, esc } from './assets/format.js';
+
+// Every interpolated value goes through esc(), including numeric-looking
+// ones and the output of hashrate()/ckb() — see site/index.html for the
+// rationale. This matters most here: w.worker_name is chosen by the miner
+// (taken verbatim from the stratum username) and is the one genuinely
+// attacker-controlled string on the whole site. stateBadge() is the one
+// exception: it self-escapes.
+const card = (l, v) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div></div>`;
+const input = document.querySelector('#address');
+
+async function load(addr) {
+  await fill('#result', async () => {
+    const m = await get(`/api/v1/miners/${encodeURIComponent(addr)}`);
+    if (m.error) return `<p class="unavailable">No miner found for that address. If you have just
+      started mining, wait a minute for your first share to arrive.</p>`;
+    const b = m.balances, s = m.stats;
+    const cards = [
+      ['Hashrate 10m', hashrate(Number(s.work_10m) / 600)],
+      ['Hashrate 1h', hashrate(Number(s.work_1h) / 3600)],
+      ['Hashrate 24h', hashrate(Number(s.work_24h) / 86400)],
+      ['Shares', s.shares],
+      ['Immature', ckb(b.immature) + ' CKB'],
+      ['Confirmed', ckb(b.confirmed) + ' CKB'],
+      ['Pending payout', ckb(b.pending_payout) + ' CKB'],
+      ['Paid to date', ckb(b.paid) + ' CKB'],
+    ].map(([l, v]) => card(l, esc(v))).join('');
+
+    const [workers, payouts, blocks] = await Promise.all([
+      get(`/api/v1/miners/${encodeURIComponent(addr)}/workers`),
+      get(`/api/v1/miners/${encodeURIComponent(addr)}/payouts`),
+      get(`/api/v1/miners/${encodeURIComponent(addr)}/blocks`),
+    ]);
+
+    const workerRows = workers.length
+      ? workers.map(w => `<tr><td>${esc(w.worker_name)}</td>`
+          + `<td>${esc(hashrate(Number(w.work_1h) / 3600))}</td>`
+          + `<td>${esc(hashrate(Number(w.work_24h) / 86400))}</td>`
+          + `<td>${esc(ts(w.last_share_at))}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="unavailable">No workers seen.</td></tr>';
+
+    const payoutRows = payouts.length
+      ? payouts.map(p => `<tr><td>${esc(ckb(p.amount_shannons))} CKB</td><td>${stateBadge(p.item_state)}</td>`
+          + `<td class="mono">${p.tx_hash ? esc(p.tx_hash.slice(0, 14)) + '…' : '—'}</td>`
+          + `<td>${esc(ts(p.confirmed_at || p.broadcast_at))}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="unavailable">No payouts yet.</td></tr>';
+
+    const blockRows = blocks.length
+      ? blocks.map(b => `<tr><td>${esc(b.height ?? '—')}</td><td>${stateBadge(b.state)}</td>`
+          + `<td>${b.reward_shannons ? esc(ckb(b.reward_shannons)) + ' CKB' : '—'}</td>`
+          + `<td>${esc(ts(b.found_at))}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="unavailable">No blocks found by this miner yet.</td></tr>';
+
+    return `
+      <p class="mono faint" style="word-break:break-all;">${esc(m.address)}</p>
+      <div class="cards">${cards}</div>
+      <h2>Workers</h2>
+      <div class="overflow"><table><thead><tr><th>Worker</th><th>1h</th><th>24h</th><th>Last share</th></tr></thead>
+        <tbody>${workerRows}</tbody></table></div>
+      <h2>Payouts</h2>
+      <div class="overflow"><table><thead><tr><th>Amount</th><th>State</th><th>Transaction</th><th>When</th></tr></thead>
+        <tbody>${payoutRows}</tbody></table></div>
+      <h2>Blocks found</h2>
+      <div class="overflow"><table><thead><tr><th>Height</th><th>State</th><th>Reward</th><th>Found</th></tr></thead>
+        <tbody>${blockRows}</tbody></table></div>`;
+  });
+}
+
+document.querySelector('#lookup').addEventListener('submit', e => {
+  e.preventDefault();
+  const addr = input.value.trim();
+  if (!addr) return;
+  history.replaceState(null, '', `?address=${encodeURIComponent(addr)}`);
+  load(addr);
+});
+
+const initial = new URLSearchParams(location.search).get('address');
+if (initial) { input.value = initial; load(initial); }
+</script>
+</body>
+</html>
