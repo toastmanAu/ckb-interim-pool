@@ -144,12 +144,16 @@ function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) 
         `SELECT m.payout_address,
                 COALESCE(sum(s.work_units) FILTER (WHERE s.accepted_at > now() - interval '1 hour'),0)::text  AS work_1h,
                 COALESCE(sum(s.work_units) FILTER (WHERE s.accepted_at > now() - interval '24 hours'),0)::text AS work_24h,
+                -- Workers active in the last 24h only (not the miner's full worker roster) —
+                -- matches the leaderboard's 24h activity window.
                 count(DISTINCT s.worker_id)::int AS workers
          FROM miners m
          JOIN share_events s ON s.miner_id = m.id
          WHERE s.accepted_at > now() - interval '24 hours'
          GROUP BY m.id, m.payout_address
-         ORDER BY 2 DESC
+         -- Sort on the raw numeric aggregate, not the ::text-cast output column (alias/
+         -- column-2 sort would be lexicographic: '9000000' > '10000000' as strings).
+         ORDER BY COALESCE(sum(s.work_units) FILTER (WHERE s.accepted_at > now() - interval '1 hour'), 0) DESC
          LIMIT $1`,
         [limit],
       )).rows;

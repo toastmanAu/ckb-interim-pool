@@ -166,6 +166,7 @@ test('GET /api/v1/miners/top: ranked, truncated, excludes idle miners', { timeou
   const BIG = 'ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v';
   const SMALL = 'ckb1qyqf92cnl8dqk0z0dxrxlz4kkkkkkkkkkkqzzzzzz';
   const IDLE = 'ckb1qyqidle0000000000000000000000000000qaaaaa';
+  const STALE = 'ckb1qyqstale000000000000000000000000000qbbbbb';
 
   const mk = async (addr, name) => {
     const m = (await db.query(`INSERT INTO miners (payout_address, network) VALUES ($1,'ckb') RETURNING id`, [addr])).rows[0];
@@ -174,10 +175,17 @@ test('GET /api/v1/miners/top: ranked, truncated, excludes idle miners', { timeou
   };
   const big = await mk(BIG, 'k7-01');
   const small = await mk(SMALL, 'k7-02');
-  await mk(IDLE, 'k7-03');   // registered but no shares at all
+  await mk(IDLE, 'k7-03');    // registered but no shares at all
+  const stale = await mk(STALE, 'k7-04');
 
-  await seedShare(db, { minerId: big.m.id, workerId: big.w.id, seq: 1, secsAgo: 300, work: 8_000_000 });
-  await seedShare(db, { minerId: small.m.id, workerId: small.w.id, seq: 2, secsAgo: 300, work: 2_000_000 });
+  // Differing digit lengths deliberately: a lexicographic (text) sort would
+  // rank '9000000' above '10000000' ('1' < '9'), while a numeric sort ranks
+  // 10,000,000 first. This is the only shape that can catch an ORDER BY that
+  // sorts the ::text-cast output column instead of the raw numeric sum.
+  await seedShare(db, { minerId: big.m.id, workerId: big.w.id, seq: 1, secsAgo: 300, work: 10_000_000 });
+  await seedShare(db, { minerId: small.m.id, workerId: small.w.id, seq: 2, secsAgo: 300, work: 9_000_000 });
+  // All older than 24h: must not appear on the leaderboard at all.
+  await seedShare(db, { minerId: stale.m.id, workerId: stale.w.id, seq: 3, secsAgo: 25 * 3600, work: 5_000_000 });
 
   const api = createApiServer({ db, policy: POLICY, logger: { log: () => {} } });
   const server = api.server.listen(0, '127.0.0.1');
@@ -186,13 +194,16 @@ test('GET /api/v1/miners/top: ranked, truncated, excludes idle miners', { timeou
   const base = `http://127.0.0.1:${server.address().port}`;
 
   const { miners } = await fetch(base + '/api/v1/miners/top').then(r => r.json());
-  assert.strictEqual(miners.length, 2, 'miners with no recent work are excluded');
-  assert.strictEqual(miners[0].address_truncated, 'ckb1qy…fwyw5v', 'ranked by 1h work descending');
-  assert.strictEqual(miners[0].work_1h, '8000000');
+  assert.strictEqual(miners.length, 2, 'miners with no recent (or only stale) work are excluded');
+  assert.strictEqual(miners[0].address_truncated, 'ckb1qy…fwyw5v', 'numerically-larger miner (10,000,000) ranks first');
+  assert.strictEqual(miners[0].work_1h, '10000000');
   assert.strictEqual(miners[0].workers, 1);
+  assert.strictEqual(miners[1].address_truncated, 'ckb1qy…zzzzzz', 'numerically-smaller miner (9,000,000) ranks second despite sorting after "10000000" lexicographically');
+  assert.strictEqual(miners[1].work_1h, '9000000');
+  assert.strictEqual(miners[1].workers, 1);
 
   const body = JSON.stringify(miners);
-  for (const full of [BIG, SMALL, IDLE]) {
+  for (const full of [BIG, SMALL, IDLE, STALE]) {
     assert.ok(!body.includes(full), `full address ${full} must never appear in the leaderboard`);
   }
 
