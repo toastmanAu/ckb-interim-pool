@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import {
-  isAllowedPath, ttlFor, cacheKeyFor, bucketFor, rateVerdict, corsHeadersFor, LIMITS,
+  isAllowedPath, ttlFor, cacheKeyFor, bucketFor, rateVerdict, corsHeadersFor,
+  LIMITS, KNOWN_PARAMS, ALLOWED_ORIGINS,
 } from '../worker/lib/decide.js';
 
 const ADDR = 'ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v';
@@ -100,4 +101,62 @@ test('corsHeadersFor: never emits a wildcard', () => {
     const h = corsHeadersFor(o, ['https://wyltekpool.com']);
     assert.notStrictEqual(h['Access-Control-Allow-Origin'], '*');
   }
+});
+
+// --- Fix-round regression tests (security review, 2026-08-24) ---
+
+test('C1: cacheKeyFor canonicalises limit values so the origin\'s clamp/parse behaviour is respected', () => {
+  const base = 'https://api.wyltekpool.com/api/v1/blocks';
+  assert.strictEqual(
+    cacheKeyFor(`${base}?limit=101`), cacheKeyFor(`${base}?limit=999999`),
+    'values that the origin clamps to the same result must share a cache key');
+  assert.strictEqual(
+    cacheKeyFor(`${base}?limit=20abc`), cacheKeyFor(`${base}?limit=20`),
+    'parseInt-equivalent values must share a cache key, matching origin parseInt semantics');
+  assert.strictEqual(
+    cacheKeyFor(`${base}?limit=20&limit=1`), cacheKeyFor(`${base}?limit=20&limit=2`),
+    'only the first value of a duplicate param may affect the key, matching origin searchParams.get semantics');
+});
+
+test('C2: cacheKeyFor is immune to decoded-value key injection', () => {
+  const forged = cacheKeyFor('https://api.wyltekpool.com/api/v1/blocks?cursor=%26limit%3D1');
+  const honest = cacheKeyFor('https://api.wyltekpool.com/api/v1/blocks?limit=1&cursor=');
+  assert.notStrictEqual(forged, honest,
+    'a decoded query value must not be able to fabricate extra key/value pairs inside the cache key');
+});
+
+test('C3: isAllowedPath rejects malformed miner paths with doubled or trailing slashes', () => {
+  const ADDR = 'ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v';
+  for (const p of [
+    `/api/v1/miners//${ADDR}`,
+    `/api/v1/miners/${ADDR}//workers`,
+    `/api/v1/miners/${ADDR}/`,
+    '/api/v1/pool/',
+  ]) {
+    assert.strictEqual(isAllowedPath(p), false, `${p} must be denied`);
+  }
+});
+
+test('I1: rateVerdict fails closed on malformed bucket state instead of disabling limits or locking out forever', () => {
+  const limits = LIMITS.feed;
+  for (const bad of [{}, { tokens: NaN }, { tokens: -Infinity }, 'str']) {
+    const v = rateVerdict(bad, 1000, limits);
+    assert.ok(Number.isFinite(v.state.tokens), `state.tokens must be finite for input ${JSON.stringify(bad)}`);
+    assert.ok(Number.isFinite(v.retryAfter), `retryAfter must be finite for input ${JSON.stringify(bad)}`);
+    assert.strictEqual(typeof v.allowed, 'boolean', `allowed must be a boolean for input ${JSON.stringify(bad)}`);
+  }
+});
+
+test('I3: bucketFor is a total function — never throws on non-string input', () => {
+  for (const bad of [null, undefined, 42, {}, []]) {
+    assert.doesNotThrow(() => bucketFor(bad), `bucketFor must not throw on ${JSON.stringify(bad)}`);
+  }
+});
+
+test('KNOWN_PARAMS is exactly the set of cache-varying params the origin accepts', () => {
+  assert.deepStrictEqual([...KNOWN_PARAMS].sort(), ['cursor', 'hours', 'limit', 'window']);
+});
+
+test('ALLOWED_ORIGINS is exactly the production site origins', () => {
+  assert.deepStrictEqual(ALLOWED_ORIGINS, ['https://wyltekpool.com', 'https://www.wyltekpool.com']);
 });
