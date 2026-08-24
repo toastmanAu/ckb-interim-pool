@@ -808,7 +808,7 @@ test('esc: escapes every HTML-significant character', () => {
 
 test('ckb: converts shannons to CKB with 2 decimals', () => {
   assert.strictEqual(ckb('100000000'), '1.00');
-  assert.strictEqual(ckb('123456789012'), '1234.57');
+  assert.strictEqual(ckb('123456789012'), '1234.56');   // truncates, never rounds up
   assert.strictEqual(ckb(0), '0.00');
   assert.strictEqual(ckb(null), '0.00');
 });
@@ -905,6 +905,12 @@ export function stateBadge(s) {
 ```
 
 Note `ckb()` uses BigInt arithmetic throughout rather than `Number(BigInt(s))/1e8`. Shannon amounts exceed `Number.MAX_SAFE_INTEGER` above about 90 million CKB, and the float path silently loses precision there. This is a display function, but a pool balance page showing a wrong number is a support ticket at best.
+
+It also **truncates rather than rounds**: `123456789012` shannons displays as
+`1234.56`, not `1234.57`. `dashboard.html`'s float version rounds up, which can
+show a miner a balance marginally larger than they are owed. Truncation can only
+ever understate by less than a hundredth of a CKB. All actual arithmetic remains
+in integer shannons server-side, so this affects display only.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -1437,7 +1443,7 @@ test('no page hardcodes a policy number', () => {
   }
 });
 
-test('every page loads the shared config and escapes через the format helpers', () => {
+test('every page loads the shared config', () => {
   for (const p of PAGES) {
     const html = read(p);
     assert.ok(html.includes('assets/config.js') || html.includes('assets/api.js'),
@@ -1447,8 +1453,6 @@ test('every page loads the shared config and escapes через the format helpe
   }
 });
 ```
-
-Note: the third test's name contains a stray non-English word from drafting — correct it to `'every page loads the shared config'` when you create the file.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -2200,6 +2204,11 @@ test('terms names a custodian and does not ship an unfilled placeholder', () => 
   const html = read('terms.html');
   assert.ok(!/OPERATOR_NAME|TODO|TBD|\[insert/i.test(html),
     'terms.html still contains an unfilled placeholder');
+  // The scaffold marks the two operator-supplied values as HTML comments. Those
+  // render as nothing at all, so a page shipped with them unfilled looks like a
+  // finished legal document naming no custodian — worse than shipping none.
+  assert.ok(!/<!--\s*(custodian|jurisdiction)/i.test(html),
+    'terms.html still has the unfilled custodian/jurisdiction comment markers');
   assert.match(html, /custodian/i, 'terms must identify who holds miner funds');
 });
 
