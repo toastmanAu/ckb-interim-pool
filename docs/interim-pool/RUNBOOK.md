@@ -277,6 +277,200 @@ CKB node RPC (8114) is never exposed outside the private network.
    after the K7 path is separated (it connects directly on the LAN
    without a PROXY header).
 
+## 8b. Public website and API deployment
+
+The public website (`site/`) and read-only API (`src/api/`, fronted by a
+Cloudflare Worker in `worker/`) are a separate surface from the mining
+endpoints in §8/§9 — this section covers *those*, not stratum. Full design:
+`docs/superpowers/specs/2026-08-24-public-site-design.md`.
+
+**Shape of the deployment:**
+
+- The pool host runs `pool-api` (`deploy/systemd/pool-api.service`) bound to
+  `127.0.0.1:8080` — `POOL_API_BIND` now **defaults to loopback** in
+  `src/api/main.js` (it used to be easy to leave wide open; an explicit
+  override is required to bind anything else). Nothing on the pool host
+  listens on a public interface for this API.
+- `cloudflared` (`deploy/proxy/cloudflared.yml`) makes an *outbound* tunnel
+  from the pool host to Cloudflare and exposes the origin at
+  `https://origin-api.wyltekpool.com`, forwarding to `http://127.0.0.1:8080`.
+  No inbound port is opened on the pool host or the home router for this.
+  Stratum (`:3333`) is deliberately **not** in this tunnel — it is raw TCP
+  and the free Cloudflare plan proxies HTTP only.
+- A Cloudflare Worker (`worker/index.js`, decision logic in
+  `worker/lib/decide.js`) is the **only public face** of the API, at
+  `https://api.wyltekpool.com`. It is not a plain reverse proxy: it runs a
+  route allowlist, a token-bucket rate limiter (bucketed by client IP, with
+  IPv6 collapsed to its /64 to stop a single VPS/cloud tenant from getting
+  2^64 free buckets), a per-endpoint response cache (`/api/v1/*` feed
+  routes cached 60s, per-address `/api/v1/miners/<addr>...` routes cached
+  15s and rate-limited tighter — `EFFECTIVE_LIMITS` in `index.js` halves the
+  nominal miner-route burst to leave headroom for the rate limiter's
+  non-atomic KV read-modify-write), and negative caching of upstream 404s
+  (a 404 is a fact about state and is cached like a 200; a 5xx is a
+  failure and is never cached). Everything the Worker decides is
+  centralised in one function, `decideRequest`, precisely so the cache key
+  and the URL fetched from the origin can never describe two different
+  requests (the cache-poisoning class closed in the 2026-08-24 security
+  review — see the header comment in `worker/lib/decide.js`).
+- The rate limiter and the Worker's KV-backed state use the Cloudflare KV
+  namespace bound as `RATE_LIMIT` in `worker/wrangler.toml`. **This
+  namespace (id `8f6b88b4fdf841a0a58b213d609c3c8b`) was already created on
+  the operator's Cloudflare account earlier in this plan, under a narrower
+  authorisation than a full deploy** — the operator does not need to create
+  it again. The only remaining step is to confirm it is bound: `id` in
+  `worker/wrangler.toml` under `[[kv_namespaces]]` must match a namespace
+  that actually exists in the account (Workers & Pages → KV in the
+  dashboard).
+- The site (`site/`, six static pages, no build step) deploys to Cloudflare
+  Pages with an empty build command and build output directory `site`.
+- Before this goes public: `site/assets/config.js` currently has
+  `LAUNCH_STATE = 'beta'` and `SUPPORT_URL = ''`. The site intentionally
+  does not invite public miners while that holds. `test/site-pages.test.mjs`
+  enforces the pairing — it fails if `LAUNCH_STATE` is ever `'public'` while
+  `SUPPORT_URL` is still empty, so a real support channel URL must be set
+  *before* flipping `LAUNCH_STATE`, not after.
+- Pre-launch tester access to stratum is over **Tailscale only**
+  (`tailscale up` on the pool host, testers added to or shared into the
+  tailnet, given `stratum+tcp://<tailscale-ip>:3333`) — there is no public
+  stratum port until servers are hired for a real regional edge (§8/§9).
+
+### Deployment checklist (operator-run)
+
+Every step below is verify-or-create: if the resource already exists and
+matches, confirm and move on. **Run these in order — later steps assume
+earlier ones passed.** The steps marked **STOP IF** are safety-critical:
+do not continue past a failing one.
+
+1. **Cloudflare zone.** Confirm `wyltekpool.com` is on Cloudflare and its
+   nameservers are delegated (§10b). If not yet added, add the zone and
+   point the registrar's nameservers at Cloudflare's before continuing —
+   propagation takes roughly 10 minutes and blocks every later step.
+
+2. **Tunnel config.** Already done as part of this commit:
+   `deploy/proxy/cloudflared.yml` targets `origin-api.wyltekpool.com` →
+   `http://127.0.0.1:8080`, with stratum intentionally excluded. Nothing
+   further to write here — the operator only runs the setup commands in
+   step 3.
+
+3. **Start the tunnel and verify the origin is reachable through it.**
+   On the pool host:
+   ```
+   cloudflared tunnel login        # once, if not already authorised
+   cloudflared tunnel create pool  # once, if the tunnel doesn't exist
+   cloudflared tunnel route dns pool origin-api.wyltekpool.com
+   cloudflared tunnel run pool
+   ```
+   From any machine:
+   ```
+   curl -s https://origin-api.wyltekpool.com/api/v1/policy | head -c 200
+   ```
+   Expected: JSON policy output. If it fails: the API is not listening on
+   `127.0.0.1:8080` — check `POOL_API_BIND` in the `pool-api` unit/environment.
+
+4. **STOP IF: confirm the origin is NOT reachable directly.** From
+   *outside* the home network (e.g. a phone on mobile data, or a remote
+   host):
+   ```
+   curl -s --max-time 5 http://<your-public-ip>:8080/api/v1/pool
+   ```
+   Expected: connection refused or timeout — no output.
+   **If this returns JSON, STOP and fix before continuing.** It means the
+   API is still bound to `0.0.0.0` (not loopback) and the home IP is
+   directly exposed on the public internet. Fix `POOL_API_BIND`, restart
+   `pool-api`, and re-run this check before touching anything downstream.
+
+5. **Deploy the Worker.**
+   ```
+   cd worker && npx wrangler deploy
+   curl -s https://api.wyltekpool.com/api/v1/policy | head -c 200
+   ```
+   Expected: the same JSON as step 3, now served via the Worker at the
+   public hostname.
+
+6. **STOP IF: verify the allowlist and rate limiter in production.**
+   ```
+   curl -s -o /dev/null -w '%{http_code}\n' https://api.wyltekpool.com/admin
+   curl -s -o /dev/null -w '%{http_code}\n' https://api.wyltekpool.com/api/v1/pool
+   for i in $(seq 1 80); do curl -s -o /dev/null -w '%{http_code} ' https://api.wyltekpool.com/api/v1/miners/top; done; echo
+   ```
+   Expected: `404` for `/admin` (not on the allowlist in `decide.js`);
+   `200` for `/api/v1/pool`; the burst loop shows `200`s then `429`s once
+   the token bucket drains (the effective burst for this route is 60/60s —
+   see `LIMITS.feed` in `worker/lib/decide.js`).
+   **If the burst loop never returns a `429`, STOP** — the KV binding is
+   misconfigured (check the namespace `id` in `worker/wrangler.toml`
+   against step 8b's KV note above) and the rate limiter is silently
+   inert in production.
+
+7. **STOP IF: verify caching, including the cache-bust probe.**
+   ```
+   curl -s -D - -o /dev/null https://api.wyltekpool.com/api/v1/pool | grep -i x-cache
+   curl -s -D - -o /dev/null https://api.wyltekpool.com/api/v1/pool | grep -i x-cache
+   curl -s -D - -o /dev/null 'https://api.wyltekpool.com/api/v1/pool?cachebust=12345' | grep -i x-cache
+   ```
+   Expected: `MISS`, then `HIT`, and **the third request is also `HIT`** —
+   this is the load-bearing check. `cachebust` is not a parameter
+   `/api/v1/pool` recognises, so it must be dropped from the cache key
+   exactly like every other unknown parameter; a `HIT` here proves an
+   attacker (or a confused browser extension) cannot force a fresh origin
+   fetch, or a distinct cache slot, by appending an arbitrary query string.
+   **If the third request shows `MISS`, STOP** — `cacheKeyFor` in
+   `worker/lib/decide.js` is not being applied correctly, which reopens the
+   cache-poisoning/cache-bust class the 2026-08-24 security review closed.
+
+8. **Deploy the site to Cloudflare Pages.** In the dashboard: Workers &
+   Pages → Create → Pages → connect this repository. Build command: leave
+   empty. Build output directory: `site`. Deploy, then add the custom
+   domain `wyltekpool.com` (and `www`).
+
+9. **End-to-end check in a browser, including graceful degradation.**
+   Open `https://wyltekpool.com`. Confirm: pool cards populate; no CORS
+   error in the console; `/start.html` shows the private-beta notice (this
+   is `LAUNCH_STATE` doing its job — see above); `/stats.html` shows only
+   truncated addresses; `/miner.html` finds a known address. Then: stop the
+   tunnel on the pool host, hard-reload the site, and confirm pages still
+   render with a "Pool data unavailable right now" message rather than
+   breaking. Restart the tunnel afterward.
+
+10. **STOP IF: confirm no full address is reachable through a public feed.**
+    ```
+    curl -s https://api.wyltekpool.com/api/v1/payouts | grep -o 'ckb1[a-z0-9]*' | awk '{ print length }' | sort -u
+    curl -s https://api.wyltekpool.com/api/v1/miners/top | grep -o 'ckb1[a-z0-9]*' | awk '{ print length }' | sort -u
+    ```
+    Expected: only short lengths. `grep -o 'ckb1[a-z0-9]*'` stops matching at
+    the truncation ellipsis, so a correctly-truncated address yields a
+    6-character match (`KEEP_LEADING` in `src/api/truncate.js`) — the point
+    is *one consistent short length*, never a full bech32m address (a real
+    `ckb1...` mainnet address is on the order of 46+ characters).
+    **Any full-length CKB address in this output is a privacy defect —
+    STOP and fix Task 4 or 5 before this goes any further.** A full payout
+    address in a public feed is deanonymisation of a miner's earnings.
+
+11. **STOP IF: set up Tailscale tester access and confirm stratum stays private.**
+    ```
+    tailscale up   # verify-or-create, on the pool host
+    ```
+    For each tester: share the tailnet node or add them to the tailnet,
+    and give them `stratum+tcp://<tailscale-ip>:3333` — never the public IP.
+    Then, from outside the network:
+    ```
+    nc -vz <your-public-ip> 3333
+    ```
+    Expected: refused or timeout. **If this connects, STOP** — there is a
+    public stratum port open before any server has been hired for a real
+    regional edge, which defeats the entire point of pre-launch testing
+    over Tailscale.
+
+12. **This section.** `docs/interim-pool/RUNBOOK.md` §8b (this section) is
+    the runbook update; it ships in the same commit as the tunnel config
+    rewrite in step 2.
+
+After all of the above: `npm test && npm run lint && npm run test:db` (with
+`./deploy/pg-test.sh` running first, so `test:db` doesn't silently skip)
+must pass, and `LAUNCH_STATE`/`SUPPORT_URL` must be real values — not the
+placeholders above — before inviting public miners.
+
 ## 9. Global community deployment (multi-region)
 
 The community is global, so run **full regional edges on VPSes**, not just
