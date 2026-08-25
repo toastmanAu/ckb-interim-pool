@@ -33,7 +33,7 @@
 
   <h2>Pool right now</h2>
   <div id="pool-cards" class="cards"><div class="unavailable">Loading…</div></div>
-  <p id="policy" class="faint" style="margin-top:14px;">Loading policy…</p>
+  <p id="policy" class="dim" style="margin-top:14px;">Loading policy…</p>
 
   <h2>Recent blocks</h2>
   <div class="overflow"><table>
@@ -74,7 +74,7 @@ fill('#pool-cards', async () => {
   ].map(([l, v]) => card(l, v)).join('');
 });
 
-fill('#policy', async () => esc(await policyLine()));
+fill('#policy', policyLine);
 
 fill('#blocks', async () => {
   const { blocks } = await get('/api/v1/blocks?limit=10');

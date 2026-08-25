@@ -66,9 +66,23 @@ async function load(addr) {
   submitBtn.disabled = true;
   try {
     await fill('#result', async () => {
-      const m = await get(`/api/v1/miners/${encodeURIComponent(addr)}`);
-      if (m.error) return `<p class="unavailable">No miner found for that address. If you have just
-        started mining, wait a minute for your first share to arrive.</p>`;
+      // get() throws on any non-OK response (including 404), so m.error
+      // here would never actually fire — a 404 never reaches this line at
+      // all. Catch it explicitly and return the same "not found" markup
+      // the API's own {error: 'unknown miner'} body was meant to trigger,
+      // so a mistyped address reads as "not found" rather than the
+      // generic "Pool data unavailable right now" that fill() would
+      // otherwise show for every non-OK response alike.
+      let m;
+      try {
+        m = await get(`/api/v1/miners/${encodeURIComponent(addr)}`);
+      } catch (e) {
+        if (e.status === 404) {
+          return `<p class="unavailable">No miner found for that address. If you have just
+            started mining, wait a minute for your first share to arrive.</p>`;
+        }
+        throw e;
+      }
       const b = m.balances, s = m.stats;
       const cards = [
         ['Hashrate 10m', hashrate(Number(s.work_10m) / 600)],

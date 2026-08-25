@@ -297,6 +297,26 @@ endpoints in §8/§9 — this section covers *those*, not stratum. Full design:
   No inbound port is opened on the pool host or the home router for this.
   Stratum (`:3333`) is deliberately **not** in this tunnel — it is raw TCP
   and the free Cloudflare plan proxies HTTP only.
+- **`origin-api.wyltekpool.com` is itself a publicly resolvable hostname.**
+  `cloudflared tunnel route dns` publishes it in DNS, and it will appear in
+  Certificate Transparency logs — Cloudflare's proxy in front of it is a
+  CDN, not an access control. Left alone, anyone who resolves that name
+  reaches `src/api/api-server.js` directly on `http://127.0.0.1:8080` with
+  **none** of the Worker's route allowlist, rate limiter, or cache — and
+  `GET /` on that server is the **operator dashboard** (full, untruncated
+  miner data), so this would publish it. The fix is a shared secret: the
+  Worker sends `X-Pool-Edge: <EDGE_SECRET>` on every origin fetch
+  (`worker/index.js`), and `api-server.js` rejects any request whose
+  `X-Pool-Edge` header doesn't match `POOL_EDGE_SECRET` (timing-safe
+  comparison), when that env var is set and non-empty. **Both sides are
+  opt-in and backward compatible**: an unset `POOL_EDGE_SECRET` (the
+  default, see `deploy/systemd/pool-api.service`) skips the check
+  entirely, so local dev, the test suite, and existing Tailscale operator
+  access keep working unchanged. Provision the Worker's half with
+  `npx wrangler secret put EDGE_SECRET` (see `worker/wrangler.toml`) and
+  set the *same value* as `POOL_EDGE_SECRET` on the `pool-api` unit —
+  **before** step 4 below, and before this tunnel hostname is ever
+  reachable from the outside.
 - A Cloudflare Worker (`worker/index.js`, decision logic in
   `worker/lib/decide.js`) is the **only public face** of the API, at
   `https://api.wyltekpool.com`. It is not a plain reverse proxy: it runs a
@@ -322,6 +342,24 @@ endpoints in §8/§9 — this section covers *those*, not stratum. Full design:
   `worker/wrangler.toml` under `[[kv_namespaces]]` must match a namespace
   that actually exists in the account (Workers & Pages → KV in the
   dashboard).
+- **The rate limiter's real guarantee is weaker than "N requests per
+  window."** It writes to KV on every request that is a cache MISS (a
+  cache HIT skips the KV write entirely — the response is already served
+  from cache with no origin fetch to protect), and that write is a
+  non-atomic read-modify-write: concurrent requests from the same
+  IP/bucket landing in the same Cloudflare colo within one round trip can
+  all read the same prior state and each decrement from it before any
+  write lands, so a fast, concurrent burst from one IP can exceed the
+  nominal budget by roughly the number of in-flight requests. Cross-colo
+  KV propagation adds further slop on top of that. Durable Objects would
+  close this properly but are deliberately not used here (added
+  operational/cost complexity not justified for an interim pool) — the
+  **cache**, not the limiter, is the primary protection for the origin:
+  every cacheable route is cheap to serve from Cloudflare's edge regardless
+  of how many requests arrive, and the free-tier KV daily write quota can
+  in practice render the limiter inert on a busy day without that being a
+  misconfiguration. Treat the limiter as a courtesy throttle for casual
+  abuse, not a hard cap.
 - The site (`site/`, six static pages, no build step) deploys to Cloudflare
   Pages with an empty build command and build output directory `site`.
 - Before this goes public: `site/assets/config.js` currently has
@@ -368,9 +406,23 @@ do not continue past a failing one.
    Expected: JSON policy output. If it fails: the API is not listening on
    `127.0.0.1:8080` — check `POOL_API_BIND` in the `pool-api` unit/environment.
 
-4. **STOP IF: confirm the origin is NOT reachable directly.** From
-   *outside* the home network (e.g. a phone on mobile data, or a remote
-   host):
+   **Immediately after this succeeds, set the shared edge secret** — the
+   step 3 curl above just proved `origin-api.wyltekpool.com` answers with
+   no credential at all, and that hostname is now public DNS. Do not leave
+   it that way any longer than this verification takes:
+   ```
+   npx wrangler secret put EDGE_SECRET   # from worker/, paste a random value
+   ```
+   then on the pool host, set the **same value** in
+   `deploy/systemd/pool-api.service`:
+   ```
+   Environment=POOL_EDGE_SECRET=<the same value>
+   ```
+   and `sudo systemctl daemon-reload && sudo systemctl restart pool-api`.
+
+4. **STOP IF: confirm the origin is NOT reachable directly, on EITHER
+   public path.** First, from *outside* the home network (e.g. a phone on
+   mobile data, or a remote host):
    ```
    curl -s --max-time 5 http://<your-public-ip>:8080/api/v1/pool
    ```
@@ -379,6 +431,27 @@ do not continue past a failing one.
    API is still bound to `0.0.0.0` (not loopback) and the home IP is
    directly exposed on the public internet. Fix `POOL_API_BIND`, restart
    `pool-api`, and re-run this check before touching anything downstream.
+
+   Second — **the check above does NOT cover this and passing it proves
+   nothing about it**: `origin-api.wyltekpool.com` is itself a publicly
+   resolvable hostname (it's in DNS now, and will be in Certificate
+   Transparency logs), and Cloudflare's proxy in front of it is a CDN, not
+   an access control. Confirm the edge-secret check from step 3 is actually
+   enforced:
+   ```
+   curl -s https://origin-api.wyltekpool.com/ | head -c 200
+   curl -s -o /dev/null -w '%{http_code}\n' https://origin-api.wyltekpool.com/api/v1/pool
+   ```
+   Expected: the first command must **not** return the operator dashboard
+   HTML (look for `<title>` or dashboard markup — it should instead be a
+   short `{"error":"forbidden"}` JSON body); the second must print `403`,
+   not `200`. **If either check fails, STOP.** The origin — including the
+   full operator dashboard, with no address truncation — is reachable by
+   anyone on the internet with no credential. Confirm `POOL_EDGE_SECRET` is
+   actually set on the running `pool-api` process (not just the unit file
+   on disk — `systemctl restart` must have happened) and that
+   `EDGE_SECRET` was actually provisioned on the Worker, then re-run both
+   checks before continuing.
 
 5. **Deploy the Worker.**
    ```
@@ -397,11 +470,23 @@ do not continue past a failing one.
    Expected: `404` for `/admin` (not on the allowlist in `decide.js`);
    `200` for `/api/v1/pool`; the burst loop shows `200`s then `429`s once
    the token bucket drains (the effective burst for this route is 60/60s —
-   see `LIMITS.feed` in `worker/lib/decide.js`).
-   **If the burst loop never returns a `429`, STOP** — the KV binding is
-   misconfigured (check the namespace `id` in `worker/wrangler.toml`
-   against step 8b's KV note above) and the rate limiter is silently
-   inert in production.
+   see `LIMITS.feed` in `worker/lib/decide.js`). **The `/admin` and
+   `/api/v1/pool` checks are hard STOP-IFs** — either result being wrong
+   means the allowlist itself is misconfigured or not deployed.
+   The burst-loop check is **not** a hard STOP-IF in the same way: if it
+   never returns a `429`, treat that as a signal to investigate, not
+   proof of a broken deploy. As documented above (the KV bullet in §8b),
+   the rate limiter's KV write only happens on a cache MISS and is
+   inherently best-effort (non-atomic read-modify-write, cross-colo KV
+   propagation slop, and a free-tier daily write quota that can make it
+   go quiet under load) — the **cache** is what actually protects the
+   origin here, not the limiter. A missing `429` in this specific 80-request
+   single-IP burst is most often the cache serving every request as a HIT
+   before the limiter's KV write for the first request has even
+   propagated, which is expected, not a defect. Investigate the KV
+   namespace `id` in `worker/wrangler.toml` (against step 8b's KV note
+   above) only if you have independent reason to suspect it — do not
+   block the deploy on this check alone.
 
 7. **STOP IF: verify caching, including the cache-bust probe.**
    ```
@@ -422,7 +507,15 @@ do not continue past a failing one.
 8. **Deploy the site to Cloudflare Pages.** In the dashboard: Workers &
    Pages → Create → Pages → connect this repository. Build command: leave
    empty. Build output directory: `site`. Deploy, then add the custom
-   domain `wyltekpool.com` (and `www`).
+   domain `wyltekpool.com` (and `www`). Pages picks up `site/_headers`
+   automatically and applies `X-Content-Type-Options`, `Referrer-Policy`
+   and `X-Frame-Options` to every response — nothing further to configure.
+   **Follow-up, not done here:** `site/_headers` deliberately ships no
+   `Content-Security-Policy`. Every page's inline `<script type="module">`
+   would need per-page script hashes (or a nonce, which a static Pages
+   deploy with no build step can't inject per-request) before a CSP could
+   be added without breaking the site — worth doing later, but a larger
+   change than this pass.
 
 9. **End-to-end check in a browser, including graceful degradation.**
    Open `https://wyltekpool.com`. Confirm: pool cards populate; no CORS

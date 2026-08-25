@@ -31,11 +31,13 @@
      and a mistyped address cannot be recovered.</p>
 
   <h2>2 · Choose your endpoint</h2>
-  <div class="overflow"><table>
-    <thead><tr><th>Region</th><th>Stratum URL</th></tr></thead>
-    <tbody id="endpoints"></tbody>
-  </table></div>
-  <p class="faint">Use the region closest to you. Lower latency means fewer stale shares.</p>
+  <div id="endpoints-wrap">
+    <div class="overflow"><table>
+      <thead><tr><th>Region</th><th>Stratum URL</th></tr></thead>
+      <tbody id="endpoints"></tbody>
+    </table></div>
+    <p class="faint">Use the region closest to you. Lower latency means fewer stale shares.</p>
+  </div>
 
   <h2>3 · Configure your miner</h2>
   <p>Your username is your payout address, optionally followed by a dot and a worker name
@@ -93,17 +95,35 @@ document.querySelector('#beta-notice').innerHTML = beta
      ${SUPPORT_URL ? `— <a href="${esc(SUPPORT_URL)}">ask for access</a>` : ''}.</div>`
   : '';
 
-document.querySelector('#endpoints').innerHTML = ENDPOINTS.map(e =>
-  `<tr><td>${esc(e.region)}</td><td class="mono">stratum+tcp://${esc(e.host)}:${esc(e.port)}</td></tr>`
-).join('');
+// No public stratum port exists during the beta — tester access is a
+// Tailscale IP handed out directly, never a hostname. Publishing these
+// region hostnames in the table below while LAUNCH_STATE is 'beta' would
+// invite connections to endpoints that don't exist for the public; render
+// the table only once LAUNCH_STATE flips to 'public'.
+if (beta) {
+  document.querySelector('#endpoints-wrap').innerHTML =
+    '<p class="faint">Endpoints are issued directly to invited testers over Tailscale during the beta — there is no public stratum port yet.</p>';
+} else {
+  document.querySelector('#endpoints').innerHTML = ENDPOINTS.map(e =>
+    `<tr><td>${esc(e.region)}</td><td class="mono">stratum+tcp://${esc(e.host)}:${esc(e.port)}</td></tr>`
+  ).join('');
+}
 
+// The Goldshell/CLI config examples below are the same leak in miniature:
+// they used to always print a real region hostname, even during the beta
+// when that hostname carries no public stratum listener. Use the same
+// Tailscale-address placeholder the beta notice above already promises,
+// so nothing in this page's rendered prose names a region hostname until
+// LAUNCH_STATE actually says the pool is public.
 const first = ENDPOINTS[0];
-for (const id of ['ex-host', 'ex-host2']) document.querySelector('#' + id).textContent = first.host;
-for (const id of ['ex-port', 'ex-port2']) document.querySelector('#' + id).textContent = String(first.port);
+const exampleHost = beta ? '<your-tailscale-ip>' : first.host;
+const examplePort = beta ? 3333 : first.port;
+for (const id of ['ex-host', 'ex-host2']) document.querySelector('#' + id).textContent = exampleHost;
+for (const id of ['ex-port', 'ex-port2']) document.querySelector('#' + id).textContent = String(examplePort);
 document.querySelector('#example-user').textContent =
   'ckb1qyqt8xaupvm8837nv3gtc9x0ekkj64vud3jqfwyw5v.k7-01';
 
-fill('#policy', async () => esc(await policyLine()));
+fill('#policy', policyLine);
 </script>
 </body>
 </html>

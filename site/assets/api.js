@@ -6,13 +6,24 @@
  * rather than letting one failed request break the page.
  */
 import { API_BASE } from './config.js';
+import { esc } from './format.js';
 
 const RATE_LIMIT_MESSAGE = 'Rate limited — please wait a moment.';
 
 export async function get(path) {
   const res = await fetch(API_BASE + path, { headers: { 'Accept': 'application/json' } });
   if (res.status === 429) throw new Error(RATE_LIMIT_MESSAGE);
-  if (!res.ok) throw new Error(`API returned ${res.status}`);
+  if (!res.ok) {
+    // Carry the HTTP status on the thrown error so a caller that needs to
+    // distinguish "not found" (a legitimate, expected result — e.g. a
+    // mistyped or brand-new miner address) from every other failure (a
+    // network error, a 5xx, a loader throwing on an unexpected response
+    // shape) can do so without re-parsing the message string. fill() below
+    // still collapses everything else to one generic message.
+    const err = new Error(`API returned ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   return res.json();
 }
 
@@ -36,10 +47,21 @@ export async function fill(selector, loader) {
   }
 }
 
-/** Shared page furniture: renders policy facts from the API, never hardcoded. */
+/**
+ * Shared page furniture: renders policy facts from the API, never hardcoded.
+ *
+ * Self-escaping, like card() in the pages that use it: every interpolated
+ * API field goes through esc() here, so callers pass the result straight to
+ * `fill()` without wrapping it in esc() again — wrapping it a second time
+ * at the call site would double-escape it (turning a literal "&" the API
+ * ever returned into "&amp;amp;"), and skipping the internal escape here
+ * while relying on the caller was exactly the gap: four call sites had to
+ * remember to do it, and only luck (no field here currently contains HTML
+ * metacharacters) kept that safe until now.
+ */
 export async function policyLine() {
   const p = await get('/api/v1/policy');
   const minCkb = (BigInt(p.minimum_payout_shannons) / 100000000n).toString();
-  return `${p.model} · ${p.pplns_window}× network window · fee ${p.fee_bps / 100}% · `
-       + `minimum payout ${minCkb} CKB · maturity ${p.maturity}`;
+  return `${esc(p.model)} · ${esc(p.pplns_window)}× network window · fee ${esc(p.fee_bps / 100)}% · `
+       + `minimum payout ${esc(minCkb)} CKB · maturity ${esc(p.maturity)}`;
 }

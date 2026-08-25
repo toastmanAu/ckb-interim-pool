@@ -80,7 +80,7 @@ import { fill, policyLine } from './assets/api.js';
 import { esc } from './assets/format.js';
 import { SUPPORT_URL } from './assets/config.js';
 
-fill('#policy', async () => esc(await policyLine()));
+fill('#policy', policyLine);
 
 document.querySelector('#support').innerHTML = SUPPORT_URL
   ? `Ask on <a href="${esc(SUPPORT_URL)}">the support channel</a>.`

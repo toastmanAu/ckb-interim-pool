@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 const SITE = join(dirname(fileURLToPath(import.meta.url)), '..', 'site');
 
@@ -90,5 +91,96 @@ test('support URL is configured before the site can go public', () => {
   if (launchMatch[1] === 'public') {
     assert.notStrictEqual(supportMatch[1], '',
       'LAUNCH_STATE is "public" but SUPPORT_URL is empty — a support channel must be configured before the site can go public');
+  }
+});
+
+/**
+ * A minimal DOM shim — just enough surface for start.html's module script
+ * to run headlessly under `node --test`: id-addressed elements with
+ * innerHTML/textContent, and a no-op addEventListener. No real network:
+ * global fetch is stubbed to reject immediately so `fill('#policy',
+ * policyLine)` (which the script fires unawaited) never makes a live
+ * request or leaves an open handle.
+ */
+class FakeElement {
+  #html = '';
+  set innerHTML(v) { this.#html = String(v); }
+  get innerHTML() { return this.#html; }
+  set textContent(v) { this.#html = String(v); }
+  get textContent() { return this.#html; }
+  addEventListener() {}
+}
+
+/**
+ * Executes start.html's inline `<script type="module">` for real, against
+ * the shim above, and returns the concatenated innerHTML of every element
+ * the script touched. Rewrites the script's `./assets/*` import specifiers
+ * to absolute file:// URLs (a temp copy living outside site/ can't resolve
+ * them as relative paths) and drops the rewritten source into a throwaway
+ * .mjs file, since Node's dynamic `import()` needs a real resolvable
+ * specifier — a data: URL would work too, but a temp file is easier to
+ * read back if this ever needs debugging.
+ */
+async function renderStartHtmlScript() {
+  const html = read('start.html');
+  const scriptMatch = html.match(/<script type="module">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'start.html must have an inline module script');
+  const assetsDir = join(SITE, 'assets');
+  const rewritten = scriptMatch[1].replace(
+    /from '\.\/assets\/([^']+)'/g,
+    (_, name) => `from ${JSON.stringify(pathToFileURL(join(assetsDir, name)).href)}`,
+  );
+
+  const registry = new Map();
+  const fakeDocument = {
+    querySelector(sel) {
+      if (!registry.has(sel)) registry.set(sel, new FakeElement());
+      return registry.get(sel);
+    },
+  };
+  const realDocument = globalThis.document;
+  const realFetch = globalThis.fetch;
+  globalThis.document = fakeDocument;
+  globalThis.fetch = () => Promise.reject(new Error('no network in tests'));
+
+  const tmpFile = join(tmpdir(), `start-page-render-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
+  writeFileSync(tmpFile, rewritten);
+  try {
+    await import(pathToFileURL(tmpFile).href);
+    // Let the stubbed-fetch rejection inside fill('#policy', ...) settle
+    // before we read the DOM back out, so it doesn't surface later as an
+    // unhandled rejection attributed to the wrong test.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  } finally {
+    rmSync(tmpFile, { force: true });
+    globalThis.document = realDocument;
+    globalThis.fetch = realFetch;
+  }
+  return [...registry.values()].map((el) => el.innerHTML).join('\n');
+}
+
+test('start.html: no region stratum hostname in rendered prose while LAUNCH_STATE is beta', async () => {
+  // Mirrors the inverted SUPPORT_URL guard above: this reads config.js's
+  // REAL, current LAUNCH_STATE and asserts the invariant that must hold for
+  // whichever value it actually is — 'beta' must render no live hostname,
+  // 'public' must render the real ones (proving the guard isn't just
+  // hiding everything unconditionally). Load-bearing check (see the report
+  // for the manual beta<->public round trip that confirmed this actually
+  // catches the regression, not just LAUNCH_STATE's own declaration).
+  const cfg = readFileSync(join(SITE, 'assets', 'config.js'), 'utf8');
+  const launchMatch = cfg.match(/LAUNCH_STATE\s*=\s*'([^']*)'/);
+  assert.ok(launchMatch, 'LAUNCH_STATE must be declared in config.js');
+  const launchState = launchMatch[1];
+
+  const rendered = await renderStartHtmlScript();
+  const REGION_HOSTNAME = /\b[a-z]+\.wyltekpool\.com\b/;
+
+  if (launchState === 'public') {
+    assert.match(rendered, REGION_HOSTNAME,
+      'LAUNCH_STATE is public — start.html should render real region stratum hostnames');
+  } else {
+    assert.doesNotMatch(rendered, REGION_HOSTNAME,
+      'start.html must not render a region stratum hostname while LAUNCH_STATE is not public — ' +
+      'no public stratum port exists yet; tester access is a Tailscale IP');
   }
 });

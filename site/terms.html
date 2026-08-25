@@ -68,6 +68,13 @@
      addresses are shown only on a lookup of that specific address, which anyone may
      perform — the same visibility a block explorer provides. The pool does not publish
      IP addresses or session identifiers.</p>
+  <p>The public payments feed also publishes the on-chain transaction hash each payout
+     was included in. On-chain verifiability is the point of publishing it — anyone can
+     confirm a payout actually happened. But it also means anyone can take that
+     transaction hash to a CKB block explorer and look up the full, un-truncated payout
+     address and the exact amount paid, for every payout the pool has made. Treat any
+     payout you receive from this pool as visible on the public blockchain, because it
+     is.</p>
 
   <h2>Changes</h2>
   <p>These terms may change. Continuing to mine after a change constitutes acceptance of it.</p>
@@ -78,7 +85,7 @@
 <script type="module">
 import { fill, policyLine } from './assets/api.js';
 import { esc } from './assets/format.js';
-fill('#policy', async () => esc(await policyLine()));
+fill('#policy', policyLine);
 </script>
 </body>
 </html>
