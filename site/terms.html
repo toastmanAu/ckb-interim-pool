@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terms and Risk Disclosure — Wyltek Pool</title>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header>
+  <div class="brand">wyltek<span>pool</span></div>
+  <nav>
+    <a href="index.html">Home</a>
+    <a href="start.html">Get Started</a>
+    <a href="stats.html">Stats</a>
+    <a href="miner.html">Your Stats</a>
+    <a href="faq.html">FAQ</a>
+  </nav>
+</header>
+
+<main>
+  <h1>Terms and risk disclosure</h1>
+  <p class="lede">Read this before pointing hashrate at the pool. It describes what the
+     pool does with your rewards and what happens when things go wrong.</p>
+
+  <div class="notice">
+    <strong>This is a custodial service.</strong> Between the moment a block matures and
+    the moment a payout transaction confirms, your rewards are held in a wallet controlled
+    by the pool operator — the custodian. You are trusting the custodian to hold and remit
+    those funds. There is no on-chain mechanism enforcing that obligation.
+  </div>
+
+  <h2>Who operates this pool</h2>
+  <p>The pool is operated by an individual operator based in Australia, referred to here
+     as the custodian.</p>
+
+  <h2>What the pool does</h2>
+  <p>The pool accepts mining shares, credits them under a difficulty-weighted PPLNS model,
+     submits found blocks to the Nervos CKB network, and pays matured rewards to the payout
+     address you supply as your mining username, less the pool fee shown on the site.</p>
+
+  <h2>Risks you accept by mining here</h2>
+  <ul>
+    <li><strong>Custody risk.</strong> Rewards held pending payout could be lost through
+        operator error, key loss, theft, or insolvency. There is no insurance and no
+        deposit guarantee.</li>
+    <li><strong>Orphaned blocks.</strong> A block that leaves the canonical chain pays
+        nothing. Credits from an orphaned block are reversed, including credits already
+        shown as immature in your balance.</li>
+    <li><strong>Payout address errors.</strong> Payouts go to the address in your mining
+        username. An address you do not control, or a mistyped one, cannot be recovered.
+        Verify it before you start.</li>
+    <li><strong>Availability.</strong> The pool may be unavailable, may be discontinued,
+        or may change its fee or minimum payout. Notice will be given where practical
+        but is not guaranteed.</li>
+    <li><strong>No warranty.</strong> The service is provided as is, without warranty of
+        any kind, to the maximum extent permitted by law.</li>
+  </ul>
+
+  <h2>Fees</h2>
+  <p>The pool fee and minimum payout in force are published live on the site and are read
+     from the running pool configuration, not written into these terms. The current values
+     are: <span id="policy">loading…</span></p>
+
+  <h2>Data</h2>
+  <p>The pool records your payout address, worker names, submitted shares, and payouts.
+     The public pages show mining statistics and shortened payout addresses. Full payout
+     addresses are shown only on a lookup of that specific address, which anyone may
+     perform — the same visibility a block explorer provides. The pool does not publish
+     IP addresses or session identifiers.</p>
+  <p>The public payments feed also publishes the on-chain transaction hash each payout
+     was included in. On-chain verifiability is the point of publishing it — anyone can
+     confirm a payout actually happened. But it also means anyone can take that
+     transaction hash to a CKB block explorer and look up the full, un-truncated payout
+     address and the exact amount paid, for every payout the pool has made. Treat any
+     payout you receive from this pool as visible on the public blockchain, because it
+     is.</p>
+
+  <h2>Changes</h2>
+  <p>These terms may change. Continuing to mine after a change constitutes acceptance of it.</p>
+</main>
+
+<footer>wyltekpool.com · <a href="faq.html">FAQ</a></footer>
+
+<script type="module">
+import { fill, policyLine } from './assets/api.js';
+import { esc } from './assets/format.js';
+fill('#policy', policyLine);
+</script>
+</body>
+</html>

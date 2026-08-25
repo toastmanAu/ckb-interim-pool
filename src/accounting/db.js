@@ -7,8 +7,14 @@ const { Pool } = require('pg');
 const fs = require('node:fs');
 const path = require('node:path');
 
-function createDb(connectionString) {
-  const pool = new Pool({ connectionString, max: 10 });
+function createDb(connectionString, opts = {}) {
+  // statementTimeoutMs is opt-in: the accounting and wallet services run long
+  // analytical queries legitimately and must not inherit an API-shaped limit.
+  const pool = new Pool({
+    connectionString,
+    max: 10,
+    ...(opts.statementTimeoutMs ? { statement_timeout: opts.statementTimeoutMs } : {}),
+  });
   return {
     pool,
     query: (text, params) => pool.query(text, params),

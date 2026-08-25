@@ -1,0 +1,8 @@
+# Cloudflare Pages headers — applied to every response by the Pages runtime.
+# See docs/interim-pool/RUNBOOK.md §8b for why CSP is deliberately not here
+# yet (the inline `<script type="module">` on every page would need
+# per-page hashes first).
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
