@@ -81,6 +81,10 @@ Sanity: `curl localhost:9101/health` (ingest), `curl localhost:8080/api/v1/pool`
 (api), `curl localhost:8082/health` (edge), `curl localhost:9102/health`
 (wallet — before arming, expect `signing:true` and `armed:false`).
 
+If `POOL_EDGE_SECRET` is set on the `pool-api` unit (see §8b), the api check
+above returns `403 forbidden` — that is correct, not a fault. Use
+`curl -H 'X-Pool-Edge: <secret>' localhost:8080/api/v1/pool` instead.
+
 Before a wallet release, run `deploy/ckb-dev-test.sh` followed by
 `npm run test:e2e`. This command deliberately fails if the dev node, its pool
 key, or the destructive test database is missing; success means a real node
@@ -311,8 +315,13 @@ endpoints in §8/§9 — this section covers *those*, not stratum. Full design:
   comparison), when that env var is set and non-empty. **Both sides are
   opt-in and backward compatible**: an unset `POOL_EDGE_SECRET` (the
   default, see `deploy/systemd/pool-api.service`) skips the check
-  entirely, so local dev, the test suite, and existing Tailscale operator
-  access keep working unchanged. Provision the Worker's half with
+  entirely, so local dev and the test suite keep working unchanged. Note
+  what setting it DOES cost: the gate is unconditional on the header, so
+  browser access to the operator dashboard at `/` stops working (Tailscale
+  cannot inject a header) and operator checks become
+  `curl -H 'X-Pool-Edge: <secret>' ...`. Do not exempt loopback to get the
+  dashboard back — cloudflared connects over loopback, so that exemption
+  reopens the very bypass this closes. Provision the Worker's half with
   `npx wrangler secret put EDGE_SECRET` (see `worker/wrangler.toml`) and
   set the *same value* as `POOL_EDGE_SECRET` on the `pool-api` unit —
   **before** step 4 below, and before this tunnel hostname is ever

@@ -10,6 +10,14 @@
  * Binds loopback by default: `cloudflared` reaches it over loopback, and
  * operator access goes over Tailscale via `tailscale serve`. Widening this
  * puts the accounting database's read path on the public internet.
+ *
+ * NOTE: once `POOL_EDGE_SECRET` is set, EVERY request to this server --
+ * including `/` (the operator dashboard) and `/health` -- must carry a
+ * matching `X-Pool-Edge` header. `tailscale serve` cannot inject one, so
+ * browser access to the dashboard stops working and operator checks become
+ * `curl -H 'X-Pool-Edge: <secret>' ...`. Do NOT "fix" that by exempting
+ * loopback: cloudflared connects over loopback too, so the exemption would
+ * reopen the public-hostname bypass the secret exists to close.
  */
 
 const { createDb } = require('../accounting/db.js');

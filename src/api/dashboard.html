@@ -113,7 +113,7 @@
 
     <section>
       <h2>Regions / edges</h2>
-      <table><thead><tr><th>edge</th><th>region</th><th>status</th><th>last seen</th><th>last event seq</th></tr></thead>
+      <table><thead><tr><th>edge</th><th>region</th><th>status</th><th>last seen</th></tr></thead>
       <tbody id="edges"></tbody></table>
     </section>
 
@@ -192,9 +192,9 @@ async function loadNetwork() {
 async function loadEdges() {
   try {
     const edges = await get('/api/v1/edges');
-    $('#edges').innerHTML = edges.map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.region)}</td><td>${state(e.status)}</td><td>${ts(e.last_seen_at)}</td><td>${e.last_seq ?? '—'}</td></tr>`).join('')
-      || '<tr><td colspan="5" class="faint">no edges registered yet</td></tr>';
-  } catch { $('#edges').innerHTML = '<tr><td colspan="5" class="err">unavailable</td></tr>'; }
+    $('#edges').innerHTML = edges.map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.region)}</td><td>${state(e.status)}</td><td>${ts(e.last_seen_at)}</td></tr>`).join('')
+      || '<tr><td colspan="4" class="faint">no edges registered yet</td></tr>';
+  } catch { $('#edges').innerHTML = '<tr><td colspan="4" class="err">unavailable</td></tr>'; }
 }
 async function loadPolicy() {
   try {
