@@ -11,6 +11,13 @@ WorkingDirectory=/opt/wyltek-pool
 Environment=POOL_DB_URL=postgres://pool:CHANGEME@127.0.0.1:5432/pooltest
 Environment=POOL_API_PORT=8080
 Environment=POOL_API_BIND=127.0.0.1
+# Empty by default. origin-api.wyltekpool.com (deploy/proxy/cloudflared.yml)
+# is a publicly resolvable hostname in front of this server, so this must be
+# set to the SAME value as the Worker's EDGE_SECRET
+# (`npx wrangler secret put EDGE_SECRET`, in worker/wrangler.toml) BEFORE
+# that tunnel hostname is exposed — see docs/interim-pool/RUNBOOK.md §8b.
+# Left empty, the check is skipped entirely (safe for local/dev/Tailscale).
+Environment=POOL_EDGE_SECRET=
 ExecStart=/usr/bin/node src/api/main.js
 Restart=always
 RestartSec=3

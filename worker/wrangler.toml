@@ -12,6 +12,17 @@ ALLOWED_ORIGINS = "https://wyltekpool.com,https://www.wyltekpool.com"
 # the tunnel, not obscurity, is what keeps the origin private.
 ORIGIN_BASE = "https://origin-api.wyltekpool.com"
 
+# EDGE_SECRET is a Worker SECRET, not a plaintext var — it must never be
+# committed here. `origin-api.wyltekpool.com` (above) is itself a publicly
+# resolvable hostname; Cloudflare's proxy in front of it is a CDN, not an
+# access control, so this secret is what actually stops a request from
+# reaching the origin without going through this Worker's allowlist, rate
+# limiter and cache. Provision it with:
+#   npx wrangler secret put EDGE_SECRET
+# and set the SAME value as POOL_EDGE_SECRET on the origin
+# (deploy/systemd/pool-api.service) before the tunnel hostname is exposed —
+# see docs/interim-pool/RUNBOOK.md §8b.
+
 [[kv_namespaces]]
 binding = "RATE_LIMIT"
 id = "8f6b88b4fdf841a0a58b213d609c3c8b"

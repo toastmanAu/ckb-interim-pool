@@ -8,6 +8,7 @@
  */
 
 const http = require('node:http');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { balanceFor, ACCOUNTS } = require('../accounting/ledger.js');
@@ -19,9 +20,22 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+// Timing-safe string comparison — mirrors src/api/admin-server.js's
+// safeEqual (hash both sides to a fixed length first, since
+// crypto.timingSafeEqual throws on unequal-length buffers, which would
+// itself leak length via a thrown-vs-not-thrown side channel).
+function safeEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a)).digest();
+  const hb = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
 const DASHBOARD_HTML = fs.readFileSync(path.join(__dirname, 'dashboard.html'), 'utf8');
 
-function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) {
+function createApiServer({
+  db, policy = {}, nodeRpc = null, logger = console,
+  edgeSecret = process.env.POOL_EDGE_SECRET || '',
+}) {
   const feeBps = policy.feeBps ?? 100;
   const pplnsWindow = policy.pplnsWindow ?? '2.0';
   const minPayout = policy.minimumPayoutShannons ?? '100000000000';
@@ -85,9 +99,12 @@ function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) 
     },
 
     async 'GET /api/v1/edges'(req, res) {
+      // last_seq (internal edge sequence progress) is deliberately not
+      // selected here — this route is public and the module docstring
+      // above promises no internal edge sequences are exposed. The site
+      // does not render it either.
       const rows = (await db.query(
-        `SELECT e.id, e.region, e.name, e.status, e.last_seen_at,
-                (SELECT max(edge_seq) FROM share_events s WHERE s.edge_id = e.id) AS last_seq
+        `SELECT e.id, e.region, e.name, e.status, e.last_seen_at
          FROM edges e ORDER BY e.id`,
       )).rows;
       return json(res, 200, rows);
@@ -123,7 +140,7 @@ function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) 
          JOIN payout_items pi ON pi.batch_id = pb.id
          JOIN miners m ON m.id = pi.miner_id
          WHERE pb.state = 'CONFIRMED'
-         ORDER BY pb.confirmed_at DESC NULLS LAST
+         ORDER BY pb.confirmed_at DESC NULLS LAST, pb.id DESC, pi.amount_shannons DESC
          LIMIT $1`,
         [limit],
       )).rows;
@@ -281,6 +298,21 @@ function createApiServer({ db, policy = {}, nodeRpc = null, logger = console }) 
   };
 
   function handle(req, res) {
+    // Second-hostname bypass gate (C-1): origin-api.wyltekpool.com is a
+    // publicly resolvable hostname in front of this server — Cloudflare's
+    // proxy there is a CDN, not an access control. When POOL_EDGE_SECRET is
+    // configured, every request (including '/', the operator dashboard)
+    // must carry a matching X-Pool-Edge header from the Worker
+    // (worker/index.js) or is rejected before any routing happens. Skipped
+    // entirely when edgeSecret is unset/empty, so local dev, the existing
+    // test suite, and Tailscale-only operator access are unaffected until
+    // an operator explicitly opts in.
+    if (edgeSecret !== '') {
+      const supplied = req.headers['x-pool-edge'];
+      if (typeof supplied !== 'string' || supplied === '' || !safeEqual(supplied, edgeSecret)) {
+        return json(res, 403, { error: 'forbidden' });
+      }
+    }
     const url = new URL(req.url, 'http://x');
     const pathSegs = url.pathname.split('/').filter(Boolean);   // api,v1,miners,:address,...
     if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/ready')) {

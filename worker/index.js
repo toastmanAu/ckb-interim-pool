@@ -1,9 +1,19 @@
 /**
  * index.js — public face of the pool API.
  *
- * Order: CORS -> allowlist -> rate limit -> cache -> origin.
+ * Order: CORS -> allowlist -> cache -> rate limit -> origin.
  * All judgement lives in lib/decide.js so it can be unit tested; this file is
  * glue and I/O only.
+ *
+ * Cache runs BEFORE the rate limiter, not after: a cache HIT costs the
+ * origin nothing, so it neither reads nor writes rate-limit KV state at
+ * all — only a MISS (a request that is actually about to hit the origin)
+ * touches the limiter. This is deliberate, not an optimisation: the
+ * limiter's KV read-modify-write is non-atomic (see EFFECTIVE_LIMITS
+ * below) and best-effort at best, so it is not what protects the origin
+ * under load — the cache is. Burning limiter budget on requests the cache
+ * would have absorbed for free only makes the limiter's already-loose
+ * guarantee worse for no benefit.
  *
  * The origin URL and cache key both come from a single call to
  * `decideRequest` (lib/decide.js). That module derives both from the same
@@ -95,6 +105,14 @@ export default {
   async fetch(request, env, ctx) {
     const origin = request.headers.get('Origin');
     const allowedOrigins = (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (allowedOrigins.length === 0) {
+      // Fails closed (no Origin is ever allowed) but SILENTLY: with no
+      // env.ALLOWED_ORIGINS configured, every cross-origin fetch from the
+      // site is starved of CORS headers and the whole site loses its data
+      // with no diagnostic anywhere. Surface it loudly so a misconfigured
+      // deploy is caught before it looks like an origin outage.
+      console.error('worker misconfigured: env.ALLOWED_ORIGINS is unset or empty — no Origin will be allowed');
+    }
     const cors = corsHeadersFor(origin, allowedOrigins);
 
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
@@ -120,7 +138,18 @@ export default {
     // or cache slot, so this returns before either is touched.
     if (!decision.allowed) return deny(404, 'not found', cors);
 
+    // ── cache ────────────────────────────────────────────────────────────────
+    // Checked BEFORE the rate limiter — see the module header. A HIT is
+    // served with no KV touched at all (no read, no write): it costs the
+    // origin nothing, so it is not counted against anyone's budget.
+    const cacheKey = new Request(decision.key, { method: 'GET' });
+    const cache = caches.default;
+    const hit = await cache.match(cacheKey);
+    if (hit) return withCors(hit, cors, 'HIT');
+
     // ── rate limit ───────────────────────────────────────────────────────────
+    // Only reached on a cache MISS — this request is actually about to
+    // fetch the origin, which is the traffic the limiter exists to bound.
     const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
     const rlKey = `rl:${decision.bucket}:${rateLimitBucketIp(ip)}`;
 
@@ -147,19 +176,27 @@ export default {
       });
     }
 
-    // ── cache ────────────────────────────────────────────────────────────────
-    const cacheKey = new Request(decision.key, { method: 'GET' });
-    const cache = caches.default;
-    const hit = await cache.match(cacheKey);
-    if (hit) return withCors(hit, cors, 'HIT');
-
     // ── origin ───────────────────────────────────────────────────────────────
     // Fetch decision.originUrl and NOTHING ELSE. Never touch url.search,
     // url.searchParams, or request.url's query here.
     let upstream;
     let body;
     try {
-      upstream = await fetch(decision.originUrl, { method: 'GET', headers: { 'Accept': 'application/json' } });
+      // X-Pool-Edge: env.EDGE_SECRET (a Worker secret, set via `npx
+      // wrangler secret put EDGE_SECRET` — never a plaintext [vars] value)
+      // authenticates this Worker to the origin. origin-api.wyltekpool.com
+      // is itself a publicly resolvable hostname behind Cloudflare's proxy
+      // (a CDN, not an access control), so without this header anyone who
+      // resolves it reaches src/api/api-server.js directly, with none of
+      // this file's allowlist/rate-limit/cache. Only sent when the secret
+      // is actually configured — an unset EDGE_SECRET (local dev, or before
+      // the secret has been provisioned) omits the header entirely, and the
+      // origin's own check (src/api/api-server.js) is a no-op unless
+      // POOL_EDGE_SECRET is set there too, so this stays backwards
+      // compatible with every deploy that hasn't opted in yet.
+      const originHeaders = { 'Accept': 'application/json' };
+      if (env.EDGE_SECRET) originHeaders['X-Pool-Edge'] = env.EDGE_SECRET;
+      upstream = await fetch(decision.originUrl, { method: 'GET', headers: originHeaders });
       // A 404 is a definitive, cheap statement about state (this address
       // has no data) — it is cached just like a 200. A 5xx is a failure,
       // not a fact, and stays uncacheable; anything else not-ok is
