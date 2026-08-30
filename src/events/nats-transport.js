@@ -10,6 +10,7 @@
  * stored — at-least-once delivery is then enforced by DB unique constraints.
  */
 
+const fs = require('node:fs');
 const { connect, StringCodec } = require('nats');
 
 function createNatsTransport({ servers = ['nats://127.0.0.1:4222'], stream = 'POOL_V1', credsFile = null, tls = false, subjects = ['pool.v1.edge.>'], logger = console }) {
