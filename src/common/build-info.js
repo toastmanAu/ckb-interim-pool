@@ -89,12 +89,27 @@ function resolveHead(gitDir, commonDir = gitDir) {
 }
 
 /**
+ * A copy deployment (git archive, rsync, container image) has no .git, so the
+ * commit must be stamped into the tree at deploy time. Only a well-formed sha
+ * is trusted: a malformed file is worse than no answer, because check-stale.sh
+ * would treat it as a real stamp.
+ */
+function readDeployedCommitFile(root) {
+  try {
+    const raw = fs.readFileSync(path.join(root, 'DEPLOYED_COMMIT'), 'utf8').trim();
+    return SHA_RE.test(raw) ? raw : null;
+  } catch { return null; }
+}
+
+/**
  * @param {string} [root] repository root (defaults to this package's root)
  * @returns {{commit: string|null, commitShort: string|null, startedAt: string, pid: number}}
  */
 function readBuildInfo(root = path.join(__dirname, '..', '..')) {
   const dirs = resolveGitDirs(root);
-  const commit = dirs ? resolveHead(dirs.gitDir, dirs.commonDir) : null;
+  // git is authoritative for a real checkout; the file is the copy-deploy fallback
+  const commit = (dirs ? resolveHead(dirs.gitDir, dirs.commonDir) : null)
+    || readDeployedCommitFile(root);
   return {
     commit,
     commitShort: commit ? commit.slice(0, 7) : null,
@@ -106,4 +121,4 @@ function readBuildInfo(root = path.join(__dirname, '..', '..')) {
 // captured once, at module load — deliberately not re-read later
 const BUILD_INFO = readBuildInfo();
 
-module.exports = { BUILD_INFO, readBuildInfo, resolveHead, resolveGitDirs };
+module.exports = { BUILD_INFO, readBuildInfo, resolveHead, resolveGitDirs, readDeployedCommitFile };

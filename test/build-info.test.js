@@ -102,3 +102,35 @@ test('a worktree falls back to packed-refs in the common dir', () => {
 test('this repo stamps a real commit', () => {
   assert.match(readBuildInfo().commit, /^[0-9a-f]{40}$/);
 });
+
+// ── copy deployments ────────────────────────────────────────────────────────
+// A tree exported with `git archive` has no .git, so the commit stamp came back
+// null and check-stale.sh read the service as un-stamped — the exact blind spot
+// this module exists to close. A DEPLOYED_COMMIT file written at deploy time
+// restores the stamp without shipping the whole git directory.
+
+test('falls back to DEPLOYED_COMMIT when there is no .git', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buildinfo-copy-'));
+  fs.writeFileSync(path.join(root, 'DEPLOYED_COMMIT'), SHA + '\n');
+
+  assert.strictEqual(readBuildInfo(root).commit, SHA);
+  assert.strictEqual(readBuildInfo(root).commitShort, 'aaaaaaa');
+});
+
+test('a real .git wins over a stale DEPLOYED_COMMIT file', () => {
+  const root = tmpRepo(g => {
+    fs.writeFileSync(path.join(g, 'HEAD'), 'ref: refs/heads/master\n');
+    fs.writeFileSync(path.join(g, 'refs', 'heads', 'master'), SHA + '\n');
+  });
+  fs.writeFileSync(path.join(root, 'DEPLOYED_COMMIT'), OTHER + '\n');
+
+  assert.strictEqual(readBuildInfo(root).commit, SHA,
+    'git is authoritative for a checkout; the file is only a copy-deploy fallback');
+});
+
+test('a malformed DEPLOYED_COMMIT is not trusted', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buildinfo-bad-'));
+  fs.writeFileSync(path.join(root, 'DEPLOYED_COMMIT'), 'not-a-sha\n');
+
+  assert.strictEqual(readBuildInfo(root).commit, null);
+});
