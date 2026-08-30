@@ -12,11 +12,11 @@
 const { connect, StringCodec } = require('nats');
 const { createDb } = require('./db.js');
 const { processEvent, seqGaps } = require('./ingest.js');
+const { natsOptionsFromEnv } = require('../events/nats-client-options.js');
 const { createBlockService } = require('./block-service.js');
 const { BUILD_INFO } = require('../common/build-info.js');
 
 const DB_URL = process.env.POOL_DB_URL || 'postgres://pool:pooltest@127.0.0.1:5433/pooltest';
-const NATS_URL = process.env.POOL_NATS_URL || 'nats://127.0.0.1:4223';
 const STREAM = process.env.POOL_STREAM || 'POOL_V1';
 const SUBJECTS = (process.env.POOL_EVENT_SUBJECTS || 'pool.v1.edge.>').split(',').map(s => s.trim());
 
@@ -27,7 +27,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await db.migrate(require('node:path').join(__dirname, '..', '..', 'db', 'migrations'));
   console.log('[INGEST] migrations applied');
 
-  const nc = await connect({ servers: NATS_URL, name: 'pool-ingest' });
+  const nc = await connect(natsOptionsFromEnv(process.env, 'pool-ingest'));
   const jsm = await nc.jetstreamManager();
   const js = nc.jetstream();
   const sc = StringCodec();
