@@ -77,13 +77,13 @@ credentials so they can split later).
    Re-run `poolctl wallet doctor` after any key, address, node, indexer, cap or
    cold-address change before restoring `POOL_WALLET_ARMED=1`.
 
-Sanity: `curl localhost:9101/health` (ingest), `curl localhost:8080/api/v1/pool`
+Sanity: `curl localhost:9101/health` (ingest), `curl localhost:8083/api/v1/pool`
 (api), `curl localhost:8082/health` (edge), `curl localhost:9102/health`
 (wallet — before arming, expect `signing:true` and `armed:false`).
 
 If `POOL_EDGE_SECRET` is set on the `pool-api` unit (see §8b), the api check
 above returns `403 forbidden` — that is correct, not a fault. Use
-`curl -H 'X-Pool-Edge: <secret>' localhost:8080/api/v1/pool` instead.
+`curl -H 'X-Pool-Edge: <secret>' localhost:8083/api/v1/pool` instead.
 
 Before a wallet release, run `deploy/ckb-dev-test.sh` followed by
 `npm run test:e2e`. This command deliberately fails if the dev node, its pool
@@ -290,14 +290,25 @@ endpoints in §8/§9 — this section covers *those*, not stratum. Full design:
 
 **Shape of the deployment:**
 
+- **Port is 8083, not 8080.** An unrelated service binds `0.0.0.0:8080` on the
+  pool host at boot, so the API can never claim it. Three places must agree:
+  `POOL_API_PORT` in `deploy/systemd/pool-api.service` (or its host drop-in),
+  the ingress port in `deploy/proxy/cloudflared.yml`, and the compose host port.
+- **`pool-api` runs from a separate tree.** `/opt/wyltek-pool` is pinned to an
+  older commit whose `src/api/main.js` hardcodes `listen(port,'0.0.0.0')` and
+  ignores `POOL_API_BIND`. Since `GET /` is the operator dashboard, running that
+  build would publish untruncated miner data on the LAN. `pool-api` therefore
+  runs from `/opt/wyltek-pool-api` (see its `DEPLOYED_COMMIT`), while the wallet
+  stays pinned. **Verify after any redeploy:** `ss -ltn | grep 8083` must show
+  `127.0.0.1:8083`, never `0.0.0.0:8083`.
 - The pool host runs `pool-api` (`deploy/systemd/pool-api.service`) bound to
-  `127.0.0.1:8080` — `POOL_API_BIND` now **defaults to loopback** in
+  `127.0.0.1:8083` — `POOL_API_BIND` now **defaults to loopback** in
   `src/api/main.js` (it used to be easy to leave wide open; an explicit
   override is required to bind anything else). Nothing on the pool host
   listens on a public interface for this API.
 - `cloudflared` (`deploy/proxy/cloudflared.yml`) makes an *outbound* tunnel
   from the pool host to Cloudflare and exposes the origin at
-  `https://origin-api.wyltekpool.com`, forwarding to `http://127.0.0.1:8080`.
+  `https://origin-api.wyltekpool.com`, forwarding to `http://127.0.0.1:8083`.
   No inbound port is opened on the pool host or the home router for this.
   Stratum (`:3333`) is deliberately **not** in this tunnel — it is raw TCP
   and the free Cloudflare plan proxies HTTP only.
@@ -305,7 +316,7 @@ endpoints in §8/§9 — this section covers *those*, not stratum. Full design:
   `cloudflared tunnel route dns` publishes it in DNS, and it will appear in
   Certificate Transparency logs — Cloudflare's proxy in front of it is a
   CDN, not an access control. Left alone, anyone who resolves that name
-  reaches `src/api/api-server.js` directly on `http://127.0.0.1:8080` with
+  reaches `src/api/api-server.js` directly on `http://127.0.0.1:8083` with
   **none** of the Worker's route allowlist, rate limiter, or cache — and
   `GET /` on that server is the **operator dashboard** (full, untruncated
   miner data), so this would publish it. The fix is a shared secret: the
@@ -396,7 +407,7 @@ do not continue past a failing one.
 
 2. **Tunnel config.** Already done as part of this commit:
    `deploy/proxy/cloudflared.yml` targets `origin-api.wyltekpool.com` →
-   `http://127.0.0.1:8080`, with stratum intentionally excluded. Nothing
+   `http://127.0.0.1:8083`, with stratum intentionally excluded. Nothing
    further to write here — the operator only runs the setup commands in
    step 3.
 
@@ -413,7 +424,7 @@ do not continue past a failing one.
    curl -s https://origin-api.wyltekpool.com/api/v1/policy | head -c 200
    ```
    Expected: JSON policy output. If it fails: the API is not listening on
-   `127.0.0.1:8080` — check `POOL_API_BIND` in the `pool-api` unit/environment.
+   `127.0.0.1:8083` — check `POOL_API_BIND` in the `pool-api` unit/environment.
 
    **Immediately after this succeeds, set the shared edge secret** — the
    step 3 curl above just proved `origin-api.wyltekpool.com` answers with
@@ -433,7 +444,7 @@ do not continue past a failing one.
    public path.** First, from *outside* the home network (e.g. a phone on
    mobile data, or a remote host):
    ```
-   curl -s --max-time 5 http://<your-public-ip>:8080/api/v1/pool
+   curl -s --max-time 5 http://<your-public-ip>:8083/api/v1/pool
    ```
    Expected: connection refused or timeout — no output.
    **If this returns JSON, STOP and fix before continuing.** It means the

@@ -37,7 +37,8 @@ services:
     command: node src/api/api-server.js
     environment:
       POOL_DB_URL: postgres://pool:${POOL_DB_PASSWORD}@postgres:5432/pooltest
-    ports: ["8080:8080"]
+    # host 8083: 0.0.0.0:8080 is taken on the pool host (see pool-api.service)
+    ports: ["8083:8080"]
     depends_on:
       postgres: { condition: service_healthy }
     networks: [central]

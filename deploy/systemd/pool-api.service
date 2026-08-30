@@ -9,7 +9,10 @@ User=pool
 Group=pool
 WorkingDirectory=/opt/wyltek-pool
 Environment=POOL_DB_URL=postgres://pool:CHANGEME@127.0.0.1:5432/pooltest
-Environment=POOL_API_PORT=8080
+# 8083, not 8080: an unrelated service binds 0.0.0.0:8080 on this host at
+# boot, so the API could never claim it. Must match the ingress port in
+# deploy/proxy/cloudflared.yml.
+Environment=POOL_API_PORT=8083
 Environment=POOL_API_BIND=127.0.0.1
 # Empty by default. origin-api.wyltekpool.com (deploy/proxy/cloudflared.yml)
 # is a publicly resolvable hostname in front of this server, so this must be

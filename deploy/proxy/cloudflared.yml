@@ -20,7 +20,11 @@
 tunnel: pool
 credentials-file: /root/.cloudflared/<tunnel-id>.json
 
+# PORT: must match POOL_API_PORT in the pool-api unit (and its host drop-in).
+# This host serves the API on :8083, not the more obvious :8080, because an
+# unrelated service already binds 0.0.0.0:8080 here at boot. If you change one,
+# change both — a mismatch fails as an opaque 502 from the Worker.
 ingress:
   - hostname: origin-api.wyltekpool.com
-    service: http://127.0.0.1:8080
+    service: http://127.0.0.1:8083
   - service: http_status:404
