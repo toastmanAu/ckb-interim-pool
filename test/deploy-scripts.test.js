@@ -192,3 +192,16 @@ test('check-stale: an unreachable service is not reported as stale', async t => 
     '"I could not reach it" is a different finding from "it is running old code", ' +
     'and crying the incident wording on a restart race trains the operator to ignore it');
 });
+
+// Exposing pool_build_info on the edge achieves nothing if the edge is still
+// missing from the list of things checked — the omission, not the metric, is
+// what left a failed edge deploy undetectable.
+test('check-stale: the default URL list covers every service that serves build info', () => {
+  const script = fs.readFileSync(CHECK_SH, 'utf8');
+  const defaults = /POOL_METRICS_URLS:-([^}]*)/.exec(script);
+
+  assert.ok(defaults, 'default URL list not found');
+  for (const [service, port] of [['edge', '8082'], ['ingest', '9101'], ['wallet', '9102']]) {
+    assert.match(defaults[1], new RegExp(`:${port}/metrics`), `${service} (:${port}) is not checked by default`);
+  }
+});
