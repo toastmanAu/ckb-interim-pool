@@ -500,3 +500,53 @@ test('PROXY protocol: real miner IP used for limits and attribution', async t =>
   assert.ok(m3.sock.destroyed || m4.sock.destroyed || m5.sock.destroyed, 'third same-IP connection dropped');
   for (const m of [m3, m4, m5]) { try { m.sock.destroy(); } catch {} }
 });
+
+// ── stats endpoint robustness ────────────────────────────────────────────────
+// Regression, 2026-08-31: GET / on the stats port threw `TypeError: Do not know
+// how to serialize a BigInt` from totals.totalWorkUnits. The throw was uncaught
+// inside the http request handler, so it exited the process and dropped every
+// miner session — a diagnostics request killing the money path.
+test('stats /: serialises BigInt work-unit totals instead of throwing', async t => {
+  const { edge } = await startTestEdge(t, {});
+  const port = edge.edgeServer.statsServer.address().port;
+
+  // the very object the accepted-share path increments (edge-server.js totals)
+  edge.edgeServer.totals.totalWorkUnits = 12345678901234567890n;
+
+  const res = await fetch(`http://127.0.0.1:${port}/`);
+  assert.strictEqual(res.status, 200, 'GET / must not fault');
+  const body = await res.json();
+  assert.strictEqual(body.edge_id, 'test-edge-01');
+  assert.strictEqual(
+    body.totals.totalWorkUnits, '12345678901234567890',
+    'BigInt total is rendered losslessly as a decimal string',
+  );
+  assert.strictEqual(body.totals.sharesAccepted, 0, 'plain counters stay numbers');
+});
+
+test('stats /: a fault building the response returns 500 and leaves Stratum serving', async t => {
+  const { edge, stratumPort } = await startTestEdge(t, {});
+  const port = edge.edgeServer.statsServer.address().port;
+
+  // a session whose field access throws mid-serialisation — stands in for any
+  // unexpected fault in the diagnostics path
+  edge.edgeServer.sessions.set('boom', {
+    socket: { destroy() {} },
+    get workerName() { throw new Error('boom'); },
+  });
+
+  const res = await fetch(`http://127.0.0.1:${port}/`);
+  assert.strictEqual(res.status, 500, 'fault is contained as a 500, not a crash');
+
+  edge.edgeServer.sessions.delete('boom');
+
+  // the stats server itself is still serving
+  const health = await fetch(`http://127.0.0.1:${port}/health`).then(r => r.json());
+  assert.strictEqual(health.ok, true, 'stats server survived the fault');
+
+  // and — the point of the fix — the money path is untouched
+  const m = await fakeMiner(stratumPort);
+  m.send({ id: 1, method: 'mining.subscribe', params: ['ckbminer-v1.0.0'] });
+  const sub = await m.waitFor(x => x.id === 1);
+  assert.ok(sub.result, 'Stratum still accepts and serves miners after a stats fault');
+});

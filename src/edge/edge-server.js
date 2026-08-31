@@ -32,6 +32,11 @@ const { createMetrics } = require('../common/metrics.js');
 // must match schemas/pool.block.submit.v1.schema.json → node_submit_result
 const MAX_SUBMIT_RESULT_CHARS = 1024;
 
+// JSON.stringify throws on BigInt. Work-unit counters are BigInt (they exceed
+// 2^53), so any payload carrying them needs this replacer; decimal strings keep
+// them lossless, matching how share events already wire work_units.
+const bigintSafe = (_key, value) => (typeof value === 'bigint' ? value.toString() : value);
+
 const STRATUM_ERROR = {
   LOW_DIFFICULTY: [23, 'Low difficulty share', null],
   UNAUTHORIZED: [24, 'Unauthorized worker', null],
@@ -579,7 +584,12 @@ function createEdgeServer({ config, templateService, blockSubmitter, sink, logge
   });
 
   // ── stats / health server ──────────────────────────────────────────────────
-  const statsServer = http.createServer((req, res) => {
+  // This server shares a process with the Stratum listener, so a fault while
+  // answering a diagnostics request must never be allowed to reach the top
+  // level and exit the edge, dropping every miner session (2026-08-31: the
+  // BigInt below did exactly that). Two guards: BigInt-safe serialisation, and
+  // a catch-all that degrades any remaining fault to a 500.
+  const handleStatsRequest = (req, res) => {
     if (req.url === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
@@ -620,11 +630,21 @@ function createEdgeServer({ config, templateService, blockSubmitter, sink, logge
         })),
       };
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(data, null, 2));
+      res.end(JSON.stringify(data, bigintSafe, 2));
       return;
     }
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     res.end('not found');
+  };
+
+  const statsServer = http.createServer((req, res) => {
+    try {
+      handleStatsRequest(req, res);
+    } catch (err) {
+      logger.log('FAIL', `stats request ${req.url} failed: ${err.message}`);
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end('{"error":"internal"}');
+    }
   });
 
   // ── lifecycle ──────────────────────────────────────────────────────────────
