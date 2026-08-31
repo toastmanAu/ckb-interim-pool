@@ -550,3 +550,18 @@ test('stats /: a fault building the response returns 500 and leaves Stratum serv
   const sub = await m.waitFor(x => x.id === 1);
   assert.ok(sub.result, 'Stratum still accepts and serves miners after a stats fault');
 });
+
+// The edge decides which shares get credited, but it was the one service
+// deploy/check-stale.sh could not see: no pool_build_info on /metrics, so a
+// silently failed edge deploy left nothing to detect it.
+test('stats /metrics: exposes pool_build_info so check-stale.sh can see the edge', async t => {
+  const { edge } = await startTestEdge(t, {});
+  const port = edge.edgeServer.statsServer.address().port;
+
+  const text = await fetch(`http://127.0.0.1:${port}/metrics`).then(r => r.text());
+
+  assert.match(
+    text, /^pool_build_info\{commit="[^"]+",started_at="[^"]+"\} 1$/m,
+    'must match the line shape check-stale.sh greps and seds',
+  );
+});

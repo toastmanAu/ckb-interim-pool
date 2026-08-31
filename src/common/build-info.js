@@ -121,4 +121,27 @@ function readBuildInfo(root = path.join(__dirname, '..', '..')) {
 // captured once, at module load — deliberately not re-read later
 const BUILD_INFO = readBuildInfo();
 
-module.exports = { BUILD_INFO, readBuildInfo, resolveHead, resolveGitDirs, readDeployedCommitFile };
+/**
+ * The Prometheus stanza deploy/check-stale.sh parses out of every service.
+ *
+ * Rendered here rather than per-service: check-stale.sh greps `^pool_build_info{`
+ * and seds `commit="..."` from whatever each service emits, so it is the single
+ * consumer of a format that used to be hand-written in each of them. An
+ * unresolved commit renders as "unknown" rather than an empty label, since ""
+ * seds out to nothing and reports a blank sha as the running version.
+ *
+ * @param {{commit: string|null, startedAt: string}} [info]
+ * @returns {string[]} lines, to splice into a metrics body
+ */
+function buildInfoMetricLines(info = BUILD_INFO) {
+  return [
+    '# HELP pool_build_info commit this process was started from (1 = always)',
+    '# TYPE pool_build_info gauge',
+    `pool_build_info{commit="${info.commit || 'unknown'}",started_at="${info.startedAt}"} 1`,
+  ];
+}
+
+module.exports = {
+  BUILD_INFO, readBuildInfo, resolveHead, resolveGitDirs, readDeployedCommitFile,
+  buildInfoMetricLines,
+};

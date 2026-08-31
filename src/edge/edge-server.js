@@ -28,6 +28,7 @@ const { parseUsername } = require('../stratum/username.js');
 const { validateShare, REJECT_REASON } = require('./share-validator.js');
 const { targetLEToWorkUnits, workUnitsToQ } = require('../pplns/work-units.js');
 const { createMetrics } = require('../common/metrics.js');
+const { buildInfoMetricLines } = require('../common/build-info.js');
 
 // must match schemas/pool.block.submit.v1.schema.json → node_submit_result
 const MAX_SUBMIT_RESULT_CHARS = 1024;
@@ -606,7 +607,9 @@ function createEdgeServer({ config, templateService, blockSubmitter, sink, logge
     }
     if (req.url === '/metrics') {
       res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4' });
-      res.end(metrics.text());
+      // the edge decides which shares get credited, so check-stale.sh has to be
+      // able to see which commit it is running, same as ingest and the wallet
+      res.end(buildInfoMetricLines().join('\n') + '\n' + metrics.text());
       return;
     }
     if (req.url === '/' || req.url === '/index.json') {

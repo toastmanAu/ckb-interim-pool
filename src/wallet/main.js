@@ -18,9 +18,11 @@ const { loadKeystore } = require('./keystore.js');
 const { createCkbInProcessBuilder } = require('./tx-builder-inprocess.js');
 const { createPayoutWorker } = require('./payout-worker.js');
 const { createColdSweepWorker } = require('./sweep.js');
-const { BUILD_INFO } = require('../common/build-info.js');
+const { BUILD_INFO, buildInfoMetricLines } = require('../common/build-info.js');
 
-const HELP_BUILD = '# HELP pool_build_info commit this process was started from (1 = always)';
+// kept as an export for tests that assert the stanza is present; derived from
+// the shared renderer so the literal lives in exactly one place
+const HELP_BUILD = buildInfoMetricLines()[0];
 
 /**
  * Receipt state read from the database, not accumulated in process.
@@ -166,9 +168,7 @@ async function runSweepPass({ sweepWorker, armed, metrics, logger = console }) {
  */
 function buildMetrics(m, counts = {}) {
   return [
-    HELP_BUILD,
-    '# TYPE pool_build_info gauge',
-    `pool_build_info{commit="${BUILD_INFO.commit || 'unknown'}",started_at="${BUILD_INFO.startedAt}"} 1`,
+    ...buildInfoMetricLines(),
     `pool_wallet_ticks_total ${m.ticks || 0}`,
     `pool_wallet_rpc_errors_total ${m.rpc_errors || 0}`,
     // separate from rpc_errors: a snapshot-write failure is an observability

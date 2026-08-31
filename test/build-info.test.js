@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { readBuildInfo, resolveHead, BUILD_INFO } = require('../src/common/build-info.js');
+const { readBuildInfo, resolveHead, BUILD_INFO, buildInfoMetricLines } = require('../src/common/build-info.js');
 
 const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
@@ -133,4 +133,26 @@ test('a malformed DEPLOYED_COMMIT is not trusted', () => {
   fs.writeFileSync(path.join(root, 'DEPLOYED_COMMIT'), 'not-a-sha\n');
 
   assert.strictEqual(readBuildInfo(root).commit, null);
+});
+
+// ── the metric line ─────────────────────────────────────────────────────────
+// deploy/check-stale.sh greps `^pool_build_info{` and seds commit="..." out of
+// it. Every service that renders that stanza by hand is a chance for the format
+// to drift out from under the one consumer that has to parse all of them.
+
+test('buildInfoMetricLines renders the stanza check-stale.sh parses', () => {
+  const lines = buildInfoMetricLines({ commit: SHA, startedAt: '2026-08-31T02:10:24.817Z' });
+
+  assert.deepStrictEqual(lines, [
+    '# HELP pool_build_info commit this process was started from (1 = always)',
+    '# TYPE pool_build_info gauge',
+    `pool_build_info{commit="${SHA}",started_at="2026-08-31T02:10:24.817Z"} 1`,
+  ]);
+});
+
+test('an unresolved commit renders as "unknown", never as an empty label', () => {
+  const lines = buildInfoMetricLines({ commit: null, startedAt: '2026-08-31T02:10:24.817Z' });
+
+  assert.match(lines[2], /commit="unknown"/,
+    'an empty label would sed out as "" and print a blank sha in the stale report');
 });

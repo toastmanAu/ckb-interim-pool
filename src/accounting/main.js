@@ -14,7 +14,7 @@ const { createDb } = require('./db.js');
 const { processEvent, seqGaps } = require('./ingest.js');
 const { natsOptionsFromEnv } = require('../events/nats-client-options.js');
 const { createBlockService } = require('./block-service.js');
-const { BUILD_INFO } = require('../common/build-info.js');
+const { BUILD_INFO, buildInfoMetricLines } = require('../common/build-info.js');
 
 const DB_URL = process.env.POOL_DB_URL || 'postgres://pool:pooltest@127.0.0.1:5433/pooltest';
 const STREAM = process.env.POOL_STREAM || 'POOL_V1';
@@ -45,9 +45,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const lines = [
         // which commit this PROCESS loaded — compare against the deployed tree
         // to catch a service still running pre-fix code (deploy/check-stale.sh)
-        '# HELP pool_build_info commit this process was started from (1 = always)',
-        '# TYPE pool_build_info gauge',
-        `pool_build_info{commit="${BUILD_INFO.commit || 'unknown'}",started_at="${BUILD_INFO.startedAt}"} 1`,
+        ...buildInfoMetricLines(),
         `pool_ingest_events_applied_total ${metrics.applied}`,
         `pool_ingest_events_duplicate_total ${metrics.duplicates}`,
         `pool_ingest_events_invalid_total ${metrics.invalid}`,
