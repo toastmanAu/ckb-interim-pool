@@ -15,7 +15,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const { spawnSync, execFileSync } = require('node:child_process');
+const { spawnSync, spawn, execFileSync } = require('node:child_process');
 
 const REPO = path.join(__dirname, '..');
 const STAMP_SH = path.join(REPO, 'deploy', 'stamp-commit.sh');
@@ -93,4 +93,102 @@ test('stamp-commit: refuses a target tree that does not exist', () => {
   assert.notStrictEqual(r.status, 0);
   assert.match(r.stderr, new RegExp(missing.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
     'the script must name the tree it refused');
+});
+
+// ── check-stale.sh ──────────────────────────────────────────────────────────
+
+const CHECK_SH = path.join(REPO, 'deploy', 'check-stale.sh');
+
+/**
+ * A metrics endpoint. `readyAfterMs` keeps the socket bound but answers with an
+ * empty body until it elapses — which is what check-stale.sh actually observes
+ * during a restart, since `curl` on a refused connection also yields an empty
+ * body. Binding up front keeps the port deterministic instead of racing to
+ * reclaim one.
+ */
+async function metricsServer(t, { commit, readyAfterMs = 0 } = {}) {
+  const startedAt = new Date().toISOString();
+  const openedAt = Date.now();
+  const server = http.createServer((req, res) => {
+    if (Date.now() - openedAt < readyAfterMs) { res.writeHead(503); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end([
+      '# HELP pool_build_info commit this process was started from (1 = always)',
+      '# TYPE pool_build_info gauge',
+      `pool_build_info{commit="${commit}",started_at="${startedAt}"} 1`,
+    ].join('\n') + '\n');
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => { try { server.close(); } catch {} });
+  return `http://127.0.0.1:${server.address().port}/metrics`;
+}
+
+/**
+ * Must be async: spawnSync blocks the event loop, so the metrics server above
+ * could never accept the script's connection and every check would time out.
+ */
+function runCheck(urls, env = {}) {
+  return new Promise(resolve => {
+    const child = spawn('bash', [CHECK_SH], {
+      env: { ...process.env, POOL_METRICS_URLS: urls.join(','), POOL_CHECK_READY_SECS: '3', ...env },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    child.on('close', status => {
+      assert.notStrictEqual(status, 127, `${CHECK_SH} is not executable by bash`);
+      resolve({ status, stdout, stderr });
+    });
+  });
+}
+
+test('check-stale: reports a service on the tree commit as current', async t => {
+  const url = await metricsServer(t, { commit: HEAD });
+
+  const r = await runCheck([url]);
+
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /all 1 service\(s\) current/);
+});
+
+test('check-stale: reports a service on a different commit as stale', async t => {
+  const url = await metricsServer(t, { commit: 'd'.repeat(40) });
+
+  const r = await runCheck([url]);
+
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stdout, /STALE/);
+  assert.match(r.stderr, /silently discards won blocks/,
+    'genuine staleness is the incident condition and must stay loud');
+});
+
+// The 2026-08-31 false alarm: `systemctl restart && deploy/check-stale.sh` runs
+// the check in the same second systemd returns, before node has bound its port.
+// The documented workflow reported both services UNREACHABLE while the deploy
+// had in fact succeeded.
+test('check-stale: waits for a service that is still binding its port', async t => {
+  const url = await metricsServer(t, { commit: HEAD, readyAfterMs: 1500 });
+
+  const r = await runCheck([url]);
+
+  assert.strictEqual(r.status, 0, `must not fail a service that is merely slow to start:\n${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /all 1 service\(s\) current/);
+});
+
+test('check-stale: an unreachable service is not reported as stale', async t => {
+  // a port that was bound and released — nothing is listening now
+  const dead = http.createServer();
+  await new Promise(r => dead.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${dead.address().port}/metrics`;
+  await new Promise(r => dead.close(r));
+
+  const r = await runCheck([url]);
+
+  assert.notStrictEqual(r.status, 0, 'unverified is not success');
+  assert.notStrictEqual(r.status, 1, 'must not share the exit code that means stale');
+  assert.match(r.stdout, /UNREACHABLE/);
+  assert.doesNotMatch(r.stderr, /silently discards won blocks/,
+    '"I could not reach it" is a different finding from "it is running old code", ' +
+    'and crying the incident wording on a restart race trains the operator to ignore it');
 });
