@@ -606,6 +606,12 @@ function createEdgeServer({ config, templateService, blockSubmitter, sink, logge
       return;
     }
     if (req.url === '/metrics') {
+      // Computed here, not when the template landed: a value written only on
+      // fetch reports a node that has stopped answering as perfectly fresh,
+      // which is exactly the case this gauge exists to make visible.
+      if (templateService.lastTemplateTime) {
+        metrics.gauge('template_age_ms', clock() - templateService.lastTemplateTime);
+      }
       res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4' });
       // the edge decides which shares get credited, so check-stale.sh has to be
       // able to see which commit it is running, same as ingest and the wallet

@@ -565,3 +565,55 @@ test('stats /metrics: exposes pool_build_info so check-stale.sh can see the edge
     'must match the line shape check-stale.sh greps and seds',
   );
 });
+
+// Template latency is measured in the template service, but it only becomes
+// useful if the composition root actually hands that service the metrics sink
+// the stats endpoint renders from.
+test('stats /metrics: exposes template fetch latency from the live edge', async t => {
+  const { edge } = await startTestEdge(t, {});
+  const port = edge.edgeServer.statsServer.address().port;
+
+  // wait for the first template fetch (edge boot race)
+  const t0 = Date.now();
+  let text = '';
+  do {
+    await new Promise(r => setTimeout(r, 25));
+    text = await fetch(`http://127.0.0.1:${port}/metrics`).then(r => r.text());
+  } while (!/pool_template_fetch_total/.test(text) && Date.now() - t0 < 5000);
+
+  assert.match(text, /^pool_template_fetch_total \d+$/m, 'fetch attempts are counted');
+  assert.match(text, /^pool_template_fetch_ms_last \d+$/m, 'latency of the last fetch');
+  assert.match(text, /^pool_template_fetch_ms_max \d+$/m, 'worst latency seen');
+});
+
+// The age gauge is the half that links a node stall to a lost block: it has to
+// be the age AT SCRAPE TIME, not whatever it was when the last fetch landed.
+test('stats /metrics: template age is computed when scraped, not when fetched', async t => {
+  const { edge } = await startTestEdge(t, {});
+  const port = edge.edgeServer.statsServer.address().port;
+  const read = async () => {
+    const text = await fetch(`http://127.0.0.1:${port}/metrics`).then(r => r.text());
+    const m = /^pool_template_age_ms (\d+)$/m.exec(text);
+    return m && Number(m[1]);
+  };
+
+  const t0 = Date.now();
+  let first = await read();
+  while (first === null && Date.now() - t0 < 5000) {
+    await new Promise(r => setTimeout(r, 25));
+    first = await read();
+  }
+  assert.notStrictEqual(first, null, 'pool_template_age_ms is exported');
+
+  // Freeze the template service: no further fetches, exactly like a node that
+  // has stopped answering. Age must keep climbing anyway — that is the whole
+  // difference between computing it at scrape time and at fetch time.
+  edge.templateService.stop();
+  first = await read();
+  await new Promise(r => setTimeout(r, 400));
+  const second = await read();
+
+  assert.ok(second - first >= 300,
+    `age must keep climbing while the node is silent (got ${first} then ${second}) — ` +
+    'a value written only on fetch reports a stalled node as perfectly fresh');
+});

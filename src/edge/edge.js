@@ -22,7 +22,7 @@ function createEdge({ configPath, sink, logger = console }) {
 
   const rpcClient = createRpcClient(config.node);
   const metrics = createMetrics();
-  const templateService = createTemplateService({ config, rpcClient, logger });
+  const templateService = createTemplateService({ config, rpcClient, logger, metrics });
   const blockSubmitter = createBlockSubmitter({ rpcClient, logger });
   const edgeServer = createEdgeServer({
     config, templateService, blockSubmitter, sink, logger, metrics,

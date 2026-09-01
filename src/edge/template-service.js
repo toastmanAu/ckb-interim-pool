@@ -25,7 +25,7 @@ const { jobIdFor } = require('../common/ids.js');
 
 const WebSocket = require('ws');
 
-function createTemplateService({ config, rpcClient, logger = console, jobs = createJobRegistry() }) {
+function createTemplateService({ config, rpcClient, logger = console, jobs = createJobRegistry(), metrics = null }) {
   const nodeCfg = config.node;
   const edgeId = config.edge.id;
   let bootId = config.bootId;
@@ -44,6 +44,37 @@ function createTemplateService({ config, rpcClient, logger = console, jobs = cre
   const on = fn => { listeners.add(fn); return () => listeners.delete(fn); };
   const emit = (name, arg) => { for (const l of listeners) if (l[name]) l[name](arg); };
 
+  // How long the node takes to answer get_block_template. A timeout is logged
+  // one line at a time and tells you nothing about the distribution underneath
+  // it; when the node stalls, miners keep working the old parent, and at CKB's
+  // ~8-10s block time a single stall can span a whole block interval.
+  const slowFetchMs = nodeCfg.slowFetchMs || 1000;
+  let maxFetchMs = 0;
+
+  function recordFetch(ms, failed) {
+    if (ms > maxFetchMs) maxFetchMs = ms;
+    if (!metrics) return;
+    metrics.inc('template_fetch_total');
+    if (failed) metrics.inc('template_fetch_failed_total');
+    if (ms >= slowFetchMs) metrics.inc('template_fetch_slow_total');
+    metrics.gauge('template_fetch_ms_last', ms);
+    metrics.gauge('template_fetch_ms_max', maxFetchMs);
+  }
+
+  // Times the rpc call ONLY. A timeout is the most important measurement here,
+  // so it is recorded before the error is rethrown rather than lost with it.
+  async function timedTemplateCall() {
+    const t0 = Date.now();
+    try {
+      const tpl = await rpcClient.rpc('get_block_template', [null, null, null]);
+      recordFetch(Date.now() - t0, false);
+      return tpl;
+    } catch (e) {
+      recordFetch(Date.now() - t0, true);
+      throw e;
+    }
+  }
+
   let fetchInFlight = false;
   let pollTimer = null;
   let watchdogTimer = null;
@@ -56,7 +87,7 @@ function createTemplateService({ config, rpcClient, logger = console, jobs = cre
     if (fetchInFlight) return;
     fetchInFlight = true;
     try {
-      const tpl = await rpcClient.rpc('get_block_template', [null, null, null]);
+      const tpl = await timedTemplateCall();
 
       if (currentTemplate &&
           tpl.work_id === currentTemplate.work_id &&
