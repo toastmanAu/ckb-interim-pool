@@ -22,6 +22,7 @@
 
 const { createDb } = require('../accounting/db.js');
 const { createApiServer } = require('./api-server.js');
+const { createMetricsServer, METRICS_BIND, DEFAULT_METRICS_PORT } = require('./metrics-server.js');
 
 const DEFAULT_STATEMENT_TIMEOUT_MS = 5000;
 
@@ -55,6 +56,14 @@ async function main() {
   const api = createApiServer({ db, policy, logger: console });
   api.server.listen(port, bind, () => {
     console.log(`[API] public API + dashboard on ${bind}:${port} (fee=${policy.feeBps}bps window=${policy.pplnsWindow})`);
+  });
+
+  // Separate loopback port: the public server above gates on X-Pool-Edge once
+  // POOL_EDGE_SECRET is set, which would lock check-stale.sh out. See
+  // src/api/metrics-server.js.
+  const metricsPort = parseInt(process.env.POOL_API_METRICS_PORT || String(DEFAULT_METRICS_PORT), 10);
+  createMetricsServer().listen(metricsPort, METRICS_BIND, () => {
+    console.log(`[API] metrics on http://${METRICS_BIND}:${metricsPort}/metrics`);
   });
 }
 
