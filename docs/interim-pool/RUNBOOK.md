@@ -104,8 +104,10 @@ were both verified.
   liabilities exceed confirmed reconciled income. Treat any increment of
   `pool_wallet_insolvency_total` as an incident; do not release batches until
   the accounting discrepancy is understood.
-- `deploy/check-stale.sh` — every service on the deployed commit (covers
-  ingest :9101 and wallet :9102).
+- `deploy/check-stale.sh` — every service on the deployed commit: edge
+  :8082, ingest :9101, wallet :9102 and api :9103. Exit 1 means stale
+  (running old code — the incident condition); exit 3 means a service could
+  not be reached, so nothing was verified for it.
 - `poolctl events replay-status` — per-edge ingestion counts.
 - Edge `/health` — `node_healthy` true, template age < 5min.
 - Reject/stale rates on the dashboard vs baseline.
@@ -408,10 +410,51 @@ do not continue past a failing one.
 2. **Tunnel config.** Already done as part of this commit:
    `deploy/proxy/cloudflared.yml` targets `origin-api.wyltekpool.com` →
    `http://127.0.0.1:8083`, with stratum intentionally excluded. Nothing
-   further to write here — the operator only runs the setup commands in
-   step 3.
+   further to write here except the `credentials-file` id — the operator
+   runs the tunnel setup commands in step 4.
 
-3. **Start the tunnel and verify the origin is reachable through it.**
+3. **Set the shared edge secret — BEFORE any public hostname exists.**
+   This step used to come after the tunnel, so that the tunnel could be
+   verified with an unauthenticated `curl`. That ordering opened a window
+   in which `origin-api.wyltekpool.com` resolved publicly and answered
+   *anyone* with no credential — including `GET /`, the operator dashboard,
+   with untruncated miner addresses. The window was as long as the operator
+   took over the next two commands, and the hostname is in Certificate
+   Transparency logs permanently either way. Nothing is lost by doing it
+   first: see step 4 for how the tunnel gets verified without it.
+
+   Generate one random value and put it in both places. From `worker/`:
+   ```
+   npx wrangler secret put EDGE_SECRET     # paste the value
+   ```
+   Then on the pool host, the **same value** in
+   `deploy/systemd/pool-api.service` (or its host drop-in):
+   ```
+   Environment=POOL_EDGE_SECRET=<the same value>
+   ```
+   ```
+   sudo systemctl daemon-reload && sudo systemctl restart pool-api
+   ```
+
+   Verify the gate is live, over loopback, before anything is public:
+   ```
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8083/api/v1/pool
+   curl -s -o /dev/null -w '%{http_code}\n' -H "X-Pool-Edge: <the value>" \
+        http://127.0.0.1:8083/api/v1/pool
+   ```
+   Expected: `403` then `200`. **STOP IF the first returns 200** — the
+   secret is not on the running process. A unit file edited on disk with no
+   `daemon-reload`/`restart` is the usual cause; `systemctl show -p
+   Environment pool-api` shows what the process actually has.
+
+   Note this gate covers `/health` and `/` too, so browser access to the
+   dashboard over Tailscale stops working from here on — operator checks
+   become `curl -H 'X-Pool-Edge: ...'`. That is deliberate; see the note at
+   the top of `src/api/main.js`. `deploy/check-stale.sh` is unaffected: it
+   reads `pool-api` on its own loopback metrics port (`:9103`), which is
+   not gated and is not forwarded by the tunnel.
+
+4. **Start the tunnel and verify through it.**
    On the pool host:
    ```
    cloudflared tunnel login        # once, if not already authorised
@@ -419,28 +462,29 @@ do not continue past a failing one.
    cloudflared tunnel route dns pool origin-api.wyltekpool.com
    cloudflared tunnel run pool
    ```
+   `deploy/proxy/cloudflared.yml` ships with a placeholder
+   `credentials-file: /root/.cloudflared/<tunnel-id>.json` — replace
+   `<tunnel-id>` with the id `tunnel create` prints, or the tunnel will not
+   start.
+
    From any machine:
    ```
-   curl -s https://origin-api.wyltekpool.com/api/v1/policy | head -c 200
+   curl -s -o /dev/null -w '%{http_code}\n' https://origin-api.wyltekpool.com/api/v1/policy
+   curl -s -H "X-Pool-Edge: <the value>" \
+        https://origin-api.wyltekpool.com/api/v1/policy | head -c 200
    ```
-   Expected: JSON policy output. If it fails: the API is not listening on
-   `127.0.0.1:8083` — check `POOL_API_BIND` in the `pool-api` unit/environment.
+   Expected: `403`, then JSON policy output.
 
-   **Immediately after this succeeds, set the shared edge secret** — the
-   step 3 curl above just proved `origin-api.wyltekpool.com` answers with
-   no credential at all, and that hostname is now public DNS. Do not leave
-   it that way any longer than this verification takes:
-   ```
-   npx wrangler secret put EDGE_SECRET   # from worker/, paste a random value
-   ```
-   then on the pool host, set the **same value** in
-   `deploy/systemd/pool-api.service`:
-   ```
-   Environment=POOL_EDGE_SECRET=<the same value>
-   ```
-   and `sudo systemctl daemon-reload && sudo systemctl restart pool-api`.
+   The `403` is the load-bearing result, and it proves two things at once:
+   the request reached the origin (so the tunnel and DNS route work), and
+   the gate rejected it (so the hostname is not an open door). A connection
+   error instead means the tunnel is down or DNS has not propagated; a
+   `200` on the first command means `POOL_EDGE_SECRET` is not enforced —
+   **STOP and fix that before continuing**, because that hostname is now
+   public. If the second command fails but the first returned `403`, the
+   two secrets do not match: re-check both.
 
-4. **STOP IF: confirm the origin is NOT reachable directly, on EITHER
+5. **STOP IF: confirm the origin is NOT reachable directly, on EITHER
    public path.** First, from *outside* the home network (e.g. a phone on
    mobile data, or a remote host):
    ```
@@ -456,32 +500,30 @@ do not continue past a failing one.
    nothing about it**: `origin-api.wyltekpool.com` is itself a publicly
    resolvable hostname (it's in DNS now, and will be in Certificate
    Transparency logs), and Cloudflare's proxy in front of it is a CDN, not
-   an access control. Confirm the edge-secret check from step 3 is actually
-   enforced:
+   an access control. Step 4 already required a `403` there, so this is a
+   re-check of the one surface that leaks most if the gate ever regresses:
    ```
    curl -s https://origin-api.wyltekpool.com/ | head -c 200
-   curl -s -o /dev/null -w '%{http_code}\n' https://origin-api.wyltekpool.com/api/v1/pool
    ```
-   Expected: the first command must **not** return the operator dashboard
-   HTML (look for `<title>` or dashboard markup — it should instead be a
-   short `{"error":"forbidden"}` JSON body); the second must print `403`,
-   not `200`. **If either check fails, STOP.** The origin — including the
-   full operator dashboard, with no address truncation — is reachable by
-   anyone on the internet with no credential. Confirm `POOL_EDGE_SECRET` is
-   actually set on the running `pool-api` process (not just the unit file
-   on disk — `systemctl restart` must have happened) and that
-   `EDGE_SECRET` was actually provisioned on the Worker, then re-run both
-   checks before continuing.
+   Expected: **not** the operator dashboard HTML (no `<title>`, no
+   dashboard markup) — a short `{"error":"forbidden"}` JSON body instead.
+   **If this returns the dashboard, STOP.** The origin, with no address
+   truncation, is readable by anyone on the internet. Confirm
+   `POOL_EDGE_SECRET` is set on the *running* process (`systemctl show -p
+   Environment pool-api`, not just the file on disk) and re-check before
+   continuing.
 
-5. **Deploy the Worker.**
+6. **Deploy the Worker.**
    ```
    cd worker && npx wrangler deploy
    curl -s https://api.wyltekpool.com/api/v1/policy | head -c 200
    ```
-   Expected: the same JSON as step 3, now served via the Worker at the
-   public hostname.
+   Expected: the same JSON as step 4's authenticated request, now served
+   via the Worker at the public hostname with no header of your own — the
+   Worker holds `EDGE_SECRET` and adds `X-Pool-Edge` itself. If this
+   returns `403`, the Worker's secret does not match the origin's.
 
-6. **STOP IF: verify the allowlist and rate limiter in production.**
+7. **STOP IF: verify the allowlist and rate limiter in production.**
    ```
    curl -s -o /dev/null -w '%{http_code}\n' https://api.wyltekpool.com/admin
    curl -s -o /dev/null -w '%{http_code}\n' https://api.wyltekpool.com/api/v1/pool
@@ -508,7 +550,7 @@ do not continue past a failing one.
    above) only if you have independent reason to suspect it — do not
    block the deploy on this check alone.
 
-7. **STOP IF: verify caching, including the cache-bust probe.**
+8. **STOP IF: verify caching, including the cache-bust probe.**
    ```
    curl -s -D - -o /dev/null https://api.wyltekpool.com/api/v1/pool | grep -i x-cache
    curl -s -D - -o /dev/null https://api.wyltekpool.com/api/v1/pool | grep -i x-cache
@@ -524,7 +566,7 @@ do not continue past a failing one.
    `worker/lib/decide.js` is not being applied correctly, which reopens the
    cache-poisoning/cache-bust class the 2026-08-24 security review closed.
 
-8. **Deploy the site to Cloudflare Pages.** In the dashboard: Workers &
+9. **Deploy the site to Cloudflare Pages.** In the dashboard: Workers &
    Pages → Create → Pages → connect this repository. Build command: leave
    empty. Build output directory: `site`. Deploy, then add the custom
    domain `wyltekpool.com` (and `www`). Pages picks up `site/_headers`
@@ -537,7 +579,7 @@ do not continue past a failing one.
    be added without breaking the site — worth doing later, but a larger
    change than this pass.
 
-9. **End-to-end check in a browser, including graceful degradation.**
+10. **End-to-end check in a browser, including graceful degradation.**
    Open `https://wyltekpool.com`. Confirm: pool cards populate; no CORS
    error in the console; `/start.html` shows the private-beta notice (this
    is `LAUNCH_STATE` doing its job — see above); `/stats.html` shows only
@@ -546,7 +588,7 @@ do not continue past a failing one.
    render with a "Pool data unavailable right now" message rather than
    breaking. Restart the tunnel afterward.
 
-10. **STOP IF: confirm no full address is reachable through a public feed.**
+11. **STOP IF: confirm no full address is reachable through a public feed.**
     ```
     curl -s https://api.wyltekpool.com/api/v1/payouts | grep -o 'ckb1[a-z0-9]*' | awk '{ print length }' | sort -u
     curl -s https://api.wyltekpool.com/api/v1/miners/top | grep -o 'ckb1[a-z0-9]*' | awk '{ print length }' | sort -u
