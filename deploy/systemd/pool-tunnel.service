@@ -1,0 +1,41 @@
+[Unit]
+# cloudflared tunnel for the ORIGIN API only (origin-api.wyltekpool.com ->
+# 127.0.0.1:8083). Stratum is NOT in this tunnel — it is raw TCP and the free
+# Cloudflare plan proxies HTTP only; public mining goes via deploy/proxy/setup-vps.sh.
+#
+# Until this unit existed the tunnel ran under nohup, so a reboot or a closed
+# shell took the public API down with nothing to notice or restart it.
+Description=CKB Interim Pool — cloudflared tunnel for the origin API
+After=network-online.target pool-api.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=phill
+Group=phill
+
+# --config is MANDATORY and must be absolute.
+#
+# Without it cloudflared loads ~/.cloudflared/config.yml, which on this host
+# belongs to the byterent tunnel (api.byterent.xyz -> localhost:8117). That is
+# not a hypothetical: on 2026-09-04 `cloudflared tunnel route dns` was run
+# without it and picked up the byterent tunnel id, creating a CNAME against the
+# wrong tunnel in the wrong zone. A tunnel silently serving the wrong ingress
+# is the same class of fault, and harder to spot.
+ExecStart=/home/phill/bin/cloudflared --config /home/phill/.cloudflared/pool.yml --no-autoupdate tunnel run pool
+
+Restart=always
+RestartSec=5
+
+# The credentials JSON and pool.yml live under /home/phill/.cloudflared, so
+# ProtectHome must not be `true` here (the other pool units do use it).
+# read-only still denies any write to a home directory.
+ProtectHome=read-only
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+MemoryHigh=256M
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
