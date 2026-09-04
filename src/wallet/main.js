@@ -177,6 +177,11 @@ function buildMetrics(m, counts = {}) {
     `pool_wallet_payout_errors_total ${m.payout_errors || 0}`,
     `pool_wallet_sweep_errors_total ${m.sweep_errors || 0}`,
     `pool_wallet_insolvency_total ${m.insolvency || 0}`,
+    // A rejected transaction leaves its batch behind a tx that can never
+    // confirm. Recovery only auto-voids the provable case, so this is what
+    // makes the rest visible instead of silent (2026-09-04).
+    '# TYPE pool_wallet_rejected_total counter',
+    `pool_wallet_rejected_total ${m.rejected || 0}`,
     '# TYPE pool_wallet_forfeited_shannons_total counter',
     `pool_wallet_forfeited_shannons_total ${m.forfeited_shannons || 0}`,
     '# HELP pool_wallet_receipts_total treasury receipts recorded, any state (read from the database, not accumulated in process)',
@@ -222,6 +227,7 @@ async function main() {
     sweep_errors: 0,
     insolvency: 0,
     forfeited_shannons: 0,
+    rejected: 0,
   };
   const reconciler = createReconciler({
     db, rpcClient,
@@ -281,6 +287,7 @@ async function main() {
     if (payoutWorker) {
       metrics.insolvency = payoutWorker.stats.insolvency;
       metrics.forfeited_shannons = payoutWorker.stats.forfeited_shannons.toString();
+      metrics.rejected = payoutWorker.stats.rejected;
     }
 
     let measuredForSweep = false;

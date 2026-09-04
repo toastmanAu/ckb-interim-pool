@@ -39,7 +39,7 @@ function createPayoutWorker({
   // forfeited_shannons is monotonic: it only advances on a COMMITTED forfeit.
   // There is deliberately no dust counter — dust eligibility is re-evaluated
   // every tick, so counting selections would climb while nothing was paid.
-  const stats = { insolvency: 0, forfeited: 0, forfeited_shannons: 0n };
+  const stats = { insolvency: 0, forfeited: 0, forfeited_shannons: 0n, rejected: 0 };
 
   if (minimum < 0n) throw new Error('minimumPayoutShannons must be non-negative');
   if (!Number.isInteger(maxItemsPerBatch) || maxItemsPerBatch < 1) {
@@ -476,6 +476,87 @@ function createPayoutWorker({
     return inputTotal - outputTotal;
   }
 
+  /**
+   * A rejection is the node stating this transaction is dead, with a reason.
+   * That is DEFINITIVE NEGATIVE evidence, not the absence of evidence the rest
+   * of recovery is careful about — but acting on it is only safe once the
+   * transaction provably cannot be mined.
+   *
+   * The one case that gives that proof is an RBF rejection whose replacement is
+   * itself committed: the replacement consumed the shared input, so the old
+   * transaction can never be valid again. Until the replacement commits, both
+   * are theoretically live and releasing the reservation would risk paying the
+   * miner twice.
+   *
+   * Everything else is recorded and counted rather than acted on. The 2026-09-04
+   * defect was not the refusal to act — it was doing so in silence, leaving a
+   * batch stuck behind a dead transaction with every error metric reading zero.
+   */
+  async function handleRejected(batchId, txStatus, node) {
+    const reason = txStatus?.reason || {};
+    const description = String(reason.description || reason.type || 'rejected');
+    stats.rejected++;
+
+    const replacement = /Byte32\((0x[0-9a-f]{64})\)/i.exec(description)?.[1];
+    let replacementCommitted = false;
+    if (reason.type === 'RBFRejected' && replacement) {
+      try {
+        const r = await node.rpc('get_transaction', [replacement]);
+        replacementCommitted = r?.tx_status?.status === 'committed';
+      } catch { /* unreachable node: treat as not proven */ }
+    }
+
+    if (!replacementCommitted) {
+      logger.log('WALLET', `batch ${batchId} transaction rejected, NOT voided: ${description}`);
+      await db.query(
+        `UPDATE payout_batches SET error = $2 WHERE id = $1`,
+        [batchId, `rejected: ${description}`.slice(0, 500)],
+      );
+      return;
+    }
+
+    logger.log('WALLET', `batch ${batchId} replaced and superseded, voiding: ${description}`);
+    const client = await db.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const items = (await client.query(
+        `SELECT miner_id::text AS miner_id, amount_shannons::text AS amount
+           FROM payout_items WHERE batch_id = $1`, [batchId])).rows;
+      // Exact inverse of reserveItem, under its own idempotency keys so a
+      // recovery pass every tick cannot reverse the same reservation twice.
+      for (const item of items) {
+        await postEntry(client, {
+          accountType: ACCOUNTS.PENDING_PAYOUT,
+          minerId: item.miner_id,
+          amountShannons: `-${item.amount}`,
+          referenceType: 'payout',
+          referenceId: batchId,
+          idempotencyKey: `payout:void:${batchId}:${item.miner_id}:pending`,
+        });
+        await postEntry(client, {
+          accountType: ACCOUNTS.CONFIRMED,
+          minerId: item.miner_id,
+          amountShannons: item.amount,
+          referenceType: 'payout',
+          referenceId: batchId,
+          idempotencyKey: `payout:void:${batchId}:${item.miner_id}:confirmed`,
+        });
+      }
+      await client.query(`UPDATE payout_items SET state = 'VOIDED' WHERE batch_id = $1`, [batchId]);
+      await client.query(
+        `UPDATE payout_batches SET state = 'VOIDED', error = $2
+          WHERE id = $1 AND state IN ('BUILT', 'BROADCAST')`,
+        [batchId, `voided: ${description}`.slice(0, 500)],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   /** Only a committed transaction consumes the reservation and becomes PAID. */
   async function confirmBatch(batchId, node) {
     const batch = (await db.query(
@@ -508,6 +589,10 @@ function createPayoutWorker({
       } finally {
         client.release();
       }
+      return false;
+    }
+    if (status === 'rejected') {
+      await handleRejected(batchId, result.tx_status, node);
       return false;
     }
     if (status !== 'committed') return false;

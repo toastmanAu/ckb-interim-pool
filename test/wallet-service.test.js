@@ -80,3 +80,15 @@ test('only designated wallet modules may reference key or signing material', () 
     }
   }
 });
+
+// A rejected payout used to leave a batch stuck behind a dead transaction with
+// every error metric reading 0. The counter only helps if it is exported.
+test('rejected payout transactions are exported as their own counter', () => {
+  const out = buildMetrics({ rejected: 2 });
+
+  assert.match(out, /pool_wallet_rejected_total 2/);
+});
+
+test('rejected defaults to 0 rather than undefined', () => {
+  assert.match(buildMetrics({}), /pool_wallet_rejected_total 0/);
+});
