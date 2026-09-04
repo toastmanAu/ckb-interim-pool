@@ -2,8 +2,14 @@ name = "wyltekpool-api"
 main = "index.js"
 compatibility_date = "2026-08-24"
 
+# custom_domain, not a bare route pattern. A `routes` entry with `zone_name`
+# registers a PATTERN and nothing else: it does not create DNS. Deployed that
+# way on 2026-09-04 the Worker reported its route correctly and was completely
+# unreachable, because api.wyltekpool.com had no record for requests to arrive
+# on. custom_domain makes Cloudflare create and manage the record with the
+# Worker, so the two cannot drift apart. Hostname only — no path or wildcard.
 routes = [
-  { pattern = "api.wyltekpool.com/*", zone_name = "wyltekpool.com" }
+  { pattern = "api.wyltekpool.com", custom_domain = true }
 ]
 
 [vars]
