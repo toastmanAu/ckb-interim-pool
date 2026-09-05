@@ -56,12 +56,18 @@ function makeNode(replacementStatus, { type = 'RBFRejected' } = {}) {
           transaction: { hash: TX, inputs: [], outputs: [] },
           tx_status: {
             status: 'rejected',
-            reason: {
+            // ckb 0.209 returns `reason` as a JSON-ENCODED STRING, not an
+            // object. The first version of this mock returned an object, which
+            // encoded a misreading of the RPC: the code indexed .type/.description
+            // on a string, silently got undefined for both, and shipped unable to
+            // detect any RBF rejection. The tests passed the whole way. Keep this
+            // a string — it is what the node sends.
+            reason: JSON.stringify({
               type,
               description: replacementStatus
                 ? `RBF rejected: replaced by tx Byte32(${REPLACEMENT})`
                 : 'rejected for an unrelated reason',
-            },
+            }),
           },
         };
       }

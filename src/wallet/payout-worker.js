@@ -477,6 +477,30 @@ function createPayoutWorker({
   }
 
   /**
+   * ckb 0.209 sends tx_status.reason as a JSON-ENCODED STRING:
+   *
+   *   "reason": "{\"type\":\"RBFRejected\",\"description\":\"RBF rejected: …\"}"
+   *
+   * Reading .type off that string yields undefined, which is how the first
+   * version of this shipped unable to detect any RBF rejection at all —
+   * silently, because the test mock returned an object and encoded the same
+   * misreading. Accepts either shape: the node's own docs describe it as an
+   * object, so treating one form as canonical is what caused the bug.
+   */
+  function normaliseRejectionReason(reason) {
+    if (!reason) return {};
+    if (typeof reason === 'object') return reason;
+    if (typeof reason !== 'string') return {};
+    try {
+      const parsed = JSON.parse(reason);
+      return parsed && typeof parsed === 'object' ? parsed : { description: reason };
+    } catch {
+      // a plain-text reason is still a reason worth recording
+      return { description: reason };
+    }
+  }
+
+  /**
    * A rejection is the node stating this transaction is dead, with a reason.
    * That is DEFINITIVE NEGATIVE evidence, not the absence of evidence the rest
    * of recovery is careful about — but acting on it is only safe once the
@@ -493,7 +517,7 @@ function createPayoutWorker({
    * batch stuck behind a dead transaction with every error metric reading zero.
    */
   async function handleRejected(batchId, txStatus, node) {
-    const reason = txStatus?.reason || {};
+    const reason = normaliseRejectionReason(txStatus?.reason);
     const description = String(reason.description || reason.type || 'rejected');
     stats.rejected++;
 
