@@ -259,4 +259,31 @@ test('forfeiture of unpayable balances', { timeout: 60000, skip: !dbReady }, asy
     assert.strictEqual((await balanceFor(db, dusty, [ACCOUNTS.CONFIRMED])).toString(), DUST);
     assert.strictEqual((await balanceFor(db, rich, [ACCOUNTS.CONFIRMED])).toString(), '150000000000');
   });
+
+  // Voiding a rejected batch returns the reservation to CONFIRMED as a POSITIVE
+  // entry. The dust clock excluded negatives ("being paid must not look like
+  // still earning") but nothing positive existed on the payout side until
+  // 2026-09-05, so a void now reads as fresh earnings and pushes the sweep out
+  // by the full dormancy window — every time a batch is voided.
+  await t.test('a voided reservation does not restart the dormancy clock', async () => {
+    await reset(db);
+    const minerId = await seedMiner(db, ADDR_A, DUST, 40);
+    await seedIncome(db, '300000000000');
+    // the reversal handleRejected posts: positive, reference_type 'payout', now
+    await postEntry(db, {
+      accountType: ACCOUNTS.CONFIRMED,
+      minerId,
+      amountShannons: '1',
+      referenceType: 'payout',
+      referenceId: 'void-clock-test',
+      idempotencyKey: 'payout:void:clock-test:confirmed',
+    });
+
+    const eligible = await worker(db, { dustInactiveDays: 3 }).eligibleMiners();
+
+    assert.strictEqual(eligible.length, 1,
+      'the miner last actually earned 40 days ago; returning their own money ' +
+      'to them is not them earning again');
+    assert.strictEqual(eligible[0].dust, true);
+  });
 });

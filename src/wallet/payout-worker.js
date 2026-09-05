@@ -81,9 +81,16 @@ function createPayoutWorker({
 
   /**
    * Every miner's confirmed balance with its payout address and the age of its
-   * most recent CREDIT. A negative entry (a payout reservation) is not a
-   * credit: being paid must not look like still earning, or the dust clock
-   * would never expire for anyone the pool has ever paid.
+   * most recent CREDIT. Nothing on the payout side counts, in either direction:
+   * being paid must not look like still earning, or the dust clock would never
+   * expire for anyone the pool has ever paid.
+   *
+   * Excluding negatives alone was enough until voiding a rejected batch started
+   * returning reservations as POSITIVE payout entries (2026-09-05). Handing a
+   * miner their own money back read as fresh earnings and pushed their sweep out
+   * by the whole dormancy window — once per void, so a repeatedly-voided balance
+   * could stay unsweepable indefinitely. The filter is on reference_type rather
+   * than sign, because the sign was never the thing that mattered.
    */
   async function balancesWithCreditAge() {
     const res = await db.query(
@@ -91,7 +98,8 @@ function createPayoutWorker({
               m.payout_address,
               sum(l.amount_shannons)::text AS balance,
               EXTRACT(EPOCH FROM (now() - max(l.created_at)
-                FILTER (WHERE l.amount_shannons > 0))) / 86400 AS credit_age_days
+                FILTER (WHERE l.amount_shannons > 0
+                          AND l.reference_type <> 'payout'))) / 86400 AS credit_age_days
        FROM ledger_entries l
        JOIN miners m ON m.id = l.miner_id
        WHERE l.account_type = $1
