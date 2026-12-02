@@ -101,3 +101,92 @@ test('verifies its own config before restarting nginx', () => {
   assert.match(script(), /nginx -t/,
     'a bad config must fail the script, not take the proxy down on restart');
 });
+
+// ── nginx CVE floor (NGINX2Root, 18-19 Nov 2026) ─────────────────────────────
+// Ubuntu backports fixes onto 1.24/1.18, so `nginx -v` never moves; only the
+// Debian revision does. Fixed revisions were read from Canonical's own
+// changelog.Debian inside clean ubuntu:24.04 / ubuntu:22.04 containers on
+// 2026-12-03. The FIRST notice (USN-9159-1, noble 7.20 / jammy 14.23) missed
+// CVE-2026-123640 (stream ssl_preread) — the floor is the second revision.
+const NOBLE_FLOOR = '1.24.0-2ubuntu7.21';
+const JAMMY_FLOOR = '1.18.0-6ubuntu14.24';
+
+test('pins the patched revision floor for each supported release', () => {
+  const src = script();
+  assert.match(src, new RegExp(`noble\\)\\s*MIN_NGINX=${NOBLE_FLOOR.replace(/\./g, '\\.')}`),
+    `noble must require >= ${NOBLE_FLOOR} (7.20 still lacks CVE-2026-123640)`);
+  assert.match(src, new RegExp(`jammy\\)\\s*MIN_NGINX=${JAMMY_FLOOR.replace(/\./g, '\\.')}`),
+    `jammy must require >= ${JAMMY_FLOOR}`);
+});
+
+test('compares Debian revisions with dpkg, not the upstream version string', () => {
+  const src = script();
+  assert.match(src, /dpkg --compare-versions\s+"\$\w+"\s+ge\s+"\$MIN_NGINX"/,
+    'nginx -v prints 1.24.0 before AND after the fix; only dpkg ordering sees it');
+  assert.doesNotMatch(src, /nginx -v[^\n]*(grep|compare)/,
+    'gating on nginx -v cannot distinguish patched from unpatched builds');
+});
+
+test('gates both the nginx binary package and the stream module', () => {
+  const src = script();
+  assert.match(src, /dpkg-query -S "\$\(command -v nginx\)"/,
+    'resolve the package that owns the binary (nginx on noble, nginx-core on jammy)');
+  assert.match(src, /check_floor\s+libnginx-mod-stream/,
+    'the stream module is the code path this proxy actually runs');
+});
+
+test('refuses an unknown release instead of guessing a floor', () => {
+  const src = script();
+  assert.match(src, /\*\)\s*MIN_NGINX="\$\{NGINX_MIN_VERSION:-\}"/,
+    'unknown codenames take only an explicit operator-supplied floor');
+  assert.match(src, /\[\[ -n "\$MIN_NGINX" \]\] \|\| \{[\s\S]*?\n\s*exit 1\n\}/,
+    'with no floor known, the script must stop, not proceed unchecked');
+});
+
+// Ordering matters: a vulnerable nginx must never start listening, and with
+// set -e the gate has to run before the restart to prevent that.
+test('the CVE gate runs before nginx is (re)started', () => {
+  const src = script();
+  const gate = src.indexOf('check_floor libnginx-mod-stream');
+  const restart = src.indexOf('systemctl restart nginx');
+  assert.ok(gate > 0 && restart > 0 && gate < restart,
+    'version gate must precede systemctl restart nginx');
+});
+
+// The proxy is stream-only. Ubuntu enables a default http site on :80, which
+// puts the http/http2 code — where the critical NGINX2Root bugs live — on the
+// public internet for no reason.
+test('removes the default http site: the proxy exposes stream only', () => {
+  assert.match(script(), /rm -f \/etc\/nginx\/sites-enabled\/default/,
+    'a stream proxy has no business listening for HTTP on :80');
+});
+
+test('keeps future nginx security fixes flowing', () => {
+  assert.match(script(), /unattended-upgrades/,
+    'the next nginx USN must land without someone remembering to log in');
+});
+
+// Verified against a real VPS shape, not a container: Debian's postinst starts
+// nginx (default :80 site) during apt-get install — BEFORE the CVE gate. On a
+// lagging mirror the gate would refuse while a vulnerable nginx kept serving.
+test('nginx cannot start during install, before the CVE gate has run', () => {
+  const src = script();
+  const policy = src.indexOf("printf '#!/bin/sh\\nexit 101\\n' > \"$POLICY_RC\"");
+  const install = src.indexOf('apt-get install -y -qq');
+  assert.ok(policy > 0 && policy < install,
+    'policy-rc.d (exit 101) must be in place before apt-get install');
+});
+
+test('only removes a policy-rc.d it created itself', () => {
+  const src = script();
+  assert.doesNotMatch(src, /^\s*rm -f "\$POLICY_RC"\s*;?\s*trap - EXIT/m,
+    'an unconditional rm would delete the host\'s own policy-rc.d');
+  assert.match(src, /if \(\( OWN_POLICY_RC \)\); then rm -f "\$POLICY_RC"/);
+});
+
+test('a failed CVE gate stops nginx (fail closed)', () => {
+  const fn = /check_floor\(\) \{([\s\S]*?)\n\}/.exec(script());
+  assert.ok(fn, 'check_floor not found');
+  assert.match(fn[1], /systemctl stop nginx[\s\S]*exit 1/,
+    'a re-provision onto an older nginx must not leave it serving');
+});

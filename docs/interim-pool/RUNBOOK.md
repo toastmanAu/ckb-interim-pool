@@ -270,6 +270,13 @@ CKB node RPC (8114) is never exposed outside the private network.
 2. **Proxy**: on the VPS run
    `TUNNEL_IP=10.0.0.2 ./deploy/proxy/setup-vps.sh` — installs nginx,
    writes the stream config (with per-IP `limit_conn 8`), opens :3333.
+   **CVE floor:** the script refuses (and stops nginx) below the patched
+   NGINX2Root revision — noble `1.24.0-2ubuntu7.21`, jammy
+   `1.18.0-6ubuntu14.24`. USN-9159-1 alone (7.20 / 14.23) is NOT enough: it
+   misses CVE-2026-123640. Ubuntu backports, so `nginx -v` still says
+   1.24.0 — check with `dpkg -l nginx libnginx-mod-stream`. Other releases
+   need `NGINX_MIN_VERSION=<fixed revision>`. It also removes the default
+   :80 site (the proxy is stream-only) and installs unattended-upgrades.
 3. **DNS**: `A au.wyltekpool.com` → the VPS public IP, **grey cloud**.
 4. **HOME FIREWALL (critical)**: allow TCP :3333 **only** from the VPS
    tunnel IP; drop it from the public Internet. If the home IP ever
